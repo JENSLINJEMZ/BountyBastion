@@ -1,0 +1,292 @@
+{
+  "id": "YHtJg4ZQKgdDcA0m",
+  "name": "Bug Bounty B — Dispatch",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "bug-bounty-dispatch",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "b-trigger",
+      "webhookId": "8d557d4c-6dd5-4f8e-a7f1-2c56b73e0b01",
+      "name": "Dispatch Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -900,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const runId = String($json.body?.run_id || '');\nconst chatId = String($json.body?.chat_id || '');\nif (!/^[0-9a-f-]{36}$/.test(runId) || !chatId) throw new Error('Invalid dispatch input');\nreturn [{json: {run_id: runId, chat_id: chatId}}];"
+      },
+      "id": "b-parse",
+      "name": "Read Dispatch Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -660,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'http://mcp-gateway:8000/control/runs/' + $json.run_id + '/credentials' }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpCustomAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{$env.GATEWAY_ADMIN_TOKEN}}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{JSON.stringify({chat_id: $json.chat_id, automation_confirmed: true})}}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "b-grant",
+      "name": "Grant Vaulted Test Accounts",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -420,
+        0
+      ],
+      "credentials": {
+        "httpCustomAuth": {
+          "id": "SET_IN_N8N",
+          "name": "Test Account Vault"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "b-resume-validation",
+              "leftValue": "={{ $json.next_action }}",
+              "rightValue": "collect",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "b-if-resume",
+      "name": "Resume Existing Validation?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        -300,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'http://mcp-gateway:8000/control/runs/' + $json.run_id + '/plan' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{$env.GATEWAY_ADMIN_TOKEN}}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 1900000
+        }
+      },
+      "id": "b-plan",
+      "name": "Planner Agent — Split Workstreams",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -160,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'http://mcp-gateway:8000/control/runs/' + $json.run_id + '/dispatch' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{$env.GATEWAY_ADMIN_TOKEN}}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 1900000
+        }
+      },
+      "id": "b-dispatch",
+      "name": "Run Specialists in Parallel + Lateral Review",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        100,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://n8n:5678/webhook/bug-bounty-collect",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{JSON.stringify({run_id: $json.run_id})}}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "b-collect",
+      "name": "Trigger Collection and Validation Gate",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        360,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "={{ $('Read Dispatch Input').item.json.chat_id }}",
+        "text": "=Run {{$('Read Dispatch Input').item.json.run_id}} entered collection and independent validation.",
+        "additionalFields": {}
+      },
+      "id": "b-notify",
+      "name": "Notify Validation Started",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        620,
+        0
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "sgJWRrLeu6vkdqZB",
+          "name": "Telegram account"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Dispatch Webhook": {
+      "main": [
+        [
+          {
+            "node": "Read Dispatch Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Dispatch Input": {
+      "main": [
+        [
+          {
+            "node": "Grant Vaulted Test Accounts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Grant Vaulted Test Accounts": {
+      "main": [
+        [
+          {
+            "node": "Resume Existing Validation?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Resume Existing Validation?": {
+      "main": [
+        [
+          {
+            "node": "Trigger Collection and Validation Gate",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Planner Agent — Split Workstreams",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Planner Agent — Split Workstreams": {
+      "main": [
+        [
+          {
+            "node": "Run Specialists in Parallel + Lateral Review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run Specialists in Parallel + Lateral Review": {
+      "main": [
+        [
+          {
+            "node": "Trigger Collection and Validation Gate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Trigger Collection and Validation Gate": {
+      "main": [
+        [
+          {
+            "node": "Notify Validation Started",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true
+  },
+  "active": false
+}

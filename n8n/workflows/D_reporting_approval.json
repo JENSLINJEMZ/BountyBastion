@@ -1,0 +1,570 @@
+{
+  "id": "D20t8XVeugchzsNO",
+  "name": "Bug Bounty D — Reporting and Human Approval",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "bug-bounty-report",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "d-webhook",
+      "webhookId": "4f69fd16-c3a8-4a91-bf4e-03c70eb5ca03",
+      "name": "Reporting Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -1100,
+        -300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'http://mcp-gateway:8000/control/runs/' + $json.body.run_id + '/report' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{$env.GATEWAY_ADMIN_TOKEN}}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 1900000
+        }
+      },
+      "id": "d-report",
+      "name": "Reporter Agent — Validated Findings Only",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -860,
+        -300
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const data = $input.first().json;\nreturn data.reports.map((report, index) => {\n  const heading = `VALIDATED DRAFT ${index + 1}/${data.reports.length}\nRun: ${data.run_id}\nSeverity: ${report.severity}\nAsset: ${report.asset}\nWeakness: ${report.weakness || 'select manually'}\nVRT: ${report.vrt || 'select manually'}\n\n`;\n  const full = heading + report.submission.title + '\n\n' + report.submission.description;\n  const text = full.length > 3900 ? full.slice(0, 3800) + '\n\n[Truncated; full draft is in this n8n execution.]' : full;\n  return {json: {run_id: data.run_id, chat_id: data.chat_id, challenge: data.approval_challenge, text, approve_data: `a:${data.run_id}:${data.approval_challenge}`, reject_data: `r:${data.run_id}:${data.approval_challenge}`}};\n});"
+      },
+      "id": "d-format",
+      "name": "Format Telegram Drafts",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -620,
+        -300
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "={{ $json.chat_id }}",
+        "text": "={{ $json.text }}",
+        "replyMarkup": "inlineKeyboard",
+        "inlineKeyboard": {
+          "rows": [
+            {
+              "row": {
+                "buttons": [
+                  {
+                    "text": "Approve",
+                    "additionalFields": {
+                      "callback_data": "={{ $json.approve_data }}"
+                    }
+                  },
+                  {
+                    "text": "Reject",
+                    "additionalFields": {
+                      "callback_data": "={{ $json.reject_data }}"
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      },
+      "id": "d-send-draft",
+      "name": "Telegram Draft + Approve/Reject",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        -380,
+        -300
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "sgJWRrLeu6vkdqZB",
+          "name": "Telegram account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "bug-bounty-decision",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "d-approval-trigger",
+      "webhookId": "57bca1e9-ffcc-4f68-a38c-11ce0d43aa04",
+      "name": "Decision Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -1100,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const body = $json.body || {};\nif (!['approve', 'reject'].includes(body.decision) || !/^[0-9a-f-]{36}$/.test(body.run_id || '') || !/^[0-9a-f]{16}$/.test(body.challenge || '') || !body.chat_id) throw new Error('Invalid decision input');\nreturn [{json: {run_id: body.run_id, challenge: body.challenge, chat_id: String(body.chat_id), decision: body.decision, feedback: String(body.feedback || '').slice(0, 20000)}}];"
+      },
+      "id": "d-parse-approval",
+      "name": "Read Decision Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -860,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'http://mcp-gateway:8000/control/runs/' + $json.run_id + '/decision' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{$env.GATEWAY_ADMIN_TOKEN}}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{JSON.stringify({decision: $json.decision, challenge: $json.challenge, chat_id: $json.chat_id, feedback: $json.feedback})}}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "d-decision",
+      "name": "Record Human Decision",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -620,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "d-approved",
+              "leftValue": "={{ $json.decision }}",
+              "rightValue": "approve",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "d-if-approved",
+      "name": "Approved?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        -380,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "d-h1",
+              "leftValue": "={{ $json.platform }}",
+              "rightValue": "hackerone",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "d-if-h1",
+      "name": "Submit to HackerOne?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        -140,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "d-bc",
+              "leftValue": "={{ $json.platform }}",
+              "rightValue": "bugcrowd",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "d-if-bc",
+      "name": "Submit to Bugcrowd?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        100,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'http://mcp-gateway:8000/control/runs/' + $json.run_id + '/submit' }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpCustomAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{$env.GATEWAY_ADMIN_TOKEN}}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 120000
+        }
+      },
+      "id": "d-submit-h1",
+      "name": "Submit Approved HackerOne Reports",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        140,
+        40
+      ],
+      "credentials": {
+        "httpCustomAuth": {
+          "id": "SET_IN_N8N",
+          "name": "HackerOne Platform API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'http://mcp-gateway:8000/control/runs/' + $json.run_id + '/submit' }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpCustomAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{$env.GATEWAY_ADMIN_TOKEN}}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 120000
+        }
+      },
+      "id": "d-submit-bc",
+      "name": "Submit Approved Bugcrowd Reports",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        340,
+        300
+      ],
+      "credentials": {
+        "httpCustomAuth": {
+          "id": "SET_IN_N8N",
+          "name": "Bugcrowd Platform API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'http://mcp-gateway:8000/control/runs/' + $json.run_id + '/submit' }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpCustomAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{$env.GATEWAY_ADMIN_TOKEN}}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 120000
+        }
+      },
+      "id": "d-submit-it",
+      "name": "Submit Approved Intigriti Reports",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        340,
+        560
+      ],
+      "credentials": {
+        "httpCustomAuth": {
+          "id": "SET_IN_N8N",
+          "name": "Intigriti Platform API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "={{ $('Record Human Decision').item.json.chat_id }}",
+        "text": "=Submission completed for run {{$json.run_id}}. Result: {{JSON.stringify($json.submitted)}}",
+        "additionalFields": {}
+      },
+      "id": "d-submitted-notice",
+      "name": "Send Submission Receipt",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        620,
+        300
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "sgJWRrLeu6vkdqZB",
+          "name": "Telegram account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "={{ $json.chat_id }}",
+        "text": "=Run {{$json.run_id}} was rejected. Nothing was submitted; the rejection was logged for the next run.",
+        "additionalFields": {}
+      },
+      "id": "d-rejected-notice",
+      "name": "Send Rejection Receipt",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        -100,
+        700
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "sgJWRrLeu6vkdqZB",
+          "name": "Telegram account"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Reporting Webhook": {
+      "main": [
+        [
+          {
+            "node": "Reporter Agent — Validated Findings Only",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reporter Agent — Validated Findings Only": {
+      "main": [
+        [
+          {
+            "node": "Format Telegram Drafts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Telegram Drafts": {
+      "main": [
+        [
+          {
+            "node": "Telegram Draft + Approve/Reject",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Decision Webhook": {
+      "main": [
+        [
+          {
+            "node": "Read Decision Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Decision Input": {
+      "main": [
+        [
+          {
+            "node": "Record Human Decision",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record Human Decision": {
+      "main": [
+        [
+          {
+            "node": "Approved?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Approved?": {
+      "main": [
+        [
+          {
+            "node": "Submit to HackerOne?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send Rejection Receipt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Submit to HackerOne?": {
+      "main": [
+        [
+          {
+            "node": "Submit Approved HackerOne Reports",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Submit to Bugcrowd?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Submit to Bugcrowd?": {
+      "main": [
+        [
+          {
+            "node": "Submit Approved Bugcrowd Reports",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Submit Approved Intigriti Reports",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Submit Approved HackerOne Reports": {
+      "main": [
+        [
+          {
+            "node": "Send Submission Receipt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Submit Approved Bugcrowd Reports": {
+      "main": [
+        [
+          {
+            "node": "Send Submission Receipt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Submit Approved Intigriti Reports": {
+      "main": [
+        [
+          {
+            "node": "Send Submission Receipt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true
+  },
+  "active": false
+}

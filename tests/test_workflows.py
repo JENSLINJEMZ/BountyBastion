@@ -1,0 +1,54 @@
+import json
+import unittest
+from pathlib import Path
+
+
+class WorkflowTests(unittest.TestCase):
+    def test_exports_have_valid_internal_references(self):
+        root = Path(__file__).resolve().parents[1] / "n8n" / "workflows"
+        files = sorted(root.glob("*.json"))
+        self.assertEqual(len(files), 4)
+        for path in files:
+            with self.subTest(path=path.name):
+                workflow = json.loads(path.read_text())
+                self.assertFalse(workflow["active"])
+                names = {node["name"] for node in workflow["nodes"]}
+                self.assertEqual(len(names), len(workflow["nodes"]))
+                for name, outputs in workflow["connections"].items():
+                    self.assertIn(name, names)
+                    for group in outputs.get("main", []):
+                        for edge in group:
+                            self.assertIn(edge["node"], names)
+
+    def test_telegram_polling_and_expected_webhooks(self):
+        root = Path(__file__).resolve().parents[1] / "n8n" / "workflows"
+        workflows = [json.loads(path.read_text()) for path in root.glob("*.json")]
+        webhook_triggers = [node for workflow in workflows for node in workflow["nodes"] if node["type"] == "n8n-nodes-base.telegramTrigger"]
+        self.assertEqual(len(webhook_triggers), 0)
+        schedules = [node for workflow in workflows for node in workflow["nodes"] if node["type"] == "n8n-nodes-base.scheduleTrigger"]
+        self.assertEqual(len(schedules), 0)
+        paths = {node["parameters"].get("path") for workflow in workflows for node in workflow["nodes"] if node["type"] == "n8n-nodes-base.webhook"}
+        self.assertEqual(paths, {"bug-bounty-telegram", "bug-bounty-dispatch", "bug-bounty-collect", "bug-bounty-report", "bug-bounty-decision"})
+        for workflow in workflows:
+            for node in workflow["nodes"]:
+                if node["type"] == "n8n-nodes-base.webhook":
+                    self.assertTrue(node.get("webhookId"), f"missing webhookId on {node['name']}")
+
+    def test_active_telegram_nodes_have_credentials_and_help(self):
+        root = Path(__file__).resolve().parents[1] / "n8n" / "workflows"
+        workflows = [json.loads(path.read_text()) for path in root.glob("*.json")]
+        telegram_nodes = [node for workflow in workflows for node in workflow["nodes"] if node["type"] == "n8n-nodes-base.telegram"]
+        self.assertTrue(telegram_nodes)
+        for node in telegram_nodes:
+            self.assertNotEqual(node["credentials"]["telegramApi"]["id"], "SET_IN_N8N")
+        intake = next(workflow for workflow in workflows if workflow["id"] == "PollAIntake00002")
+        self.assertIn("Send Telegram Help", {node["name"] for node in intake["nodes"]})
+        self.assertIn("Help Command?", intake["connections"])
+
+    def test_telegram_callback_fits_limit(self):
+        callback = f"a:{'0' * 8}-0000-0000-0000-{'0' * 12}:0123456789abcdef"
+        self.assertLessEqual(len(callback.encode()), 64)
+
+
+if __name__ == "__main__":
+    unittest.main()

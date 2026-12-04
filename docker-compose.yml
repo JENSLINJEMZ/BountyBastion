@@ -1,0 +1,275 @@
+name: bounty-automation
+
+x-agent-environment: &agent-environment
+  NVIDIA_MODEL: ${NVIDIA_MODEL}
+  NVIDIA_BASE_URL: http://nim-proxy:8080/v1
+  AGENT_DISPATCH_TOKEN: ${AGENT_DISPATCH_TOKEN}
+  AGENT_TIMEOUT_SECONDS: ${AGENT_TIMEOUT_SECONDS}
+  HERMES_MAX_TURNS: "40"
+  HOME: /opt/data
+  HERMES_HOME: /opt/data
+
+x-agent-common: &agent-common
+  build: ./agents
+  init: true
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  cap_add: [CHOWN, DAC_OVERRIDE, SETUID, SETGID]
+  security_opt: [no-new-privileges:true]
+  cpus: 1.0
+  mem_limit: 2g
+  pids_limit: 256
+  tmpfs:
+    - /tmp:rw,noexec,nosuid,size=256m,uid=10000,gid=10000
+    - /opt/data:rw,nosuid,size=512m,uid=10000,gid=10000
+  depends_on:
+    nim-proxy:
+      condition: service_started
+    mcp-gateway:
+      condition: service_started
+  healthcheck:
+    test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+    interval: 30s
+    timeout: 5s
+    retries: 3
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: bounty
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: bounty
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./db/init.sql:/docker-entrypoint-initdb.d/001-init.sql:ro
+    networks: [control]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U bounty -d bounty"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    mem_limit: 512m
+
+  n8n:
+    image: n8nio/n8n:1.91.3
+    restart: unless-stopped
+    ports:
+      - "0.0.0.0:5678:5678"
+    environment:
+      DB_TYPE: postgresdb
+      DB_POSTGRESDB_HOST: postgres
+      DB_POSTGRESDB_DATABASE: bounty
+      DB_POSTGRESDB_USER: bounty
+      DB_POSTGRESDB_PASSWORD: ${POSTGRES_PASSWORD}
+      N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY}
+      N8N_DIAGNOSTICS_ENABLED: ${N8N_DIAGNOSTICS_ENABLED}
+      N8N_PERSONALIZATION_ENABLED: ${N8N_PERSONALIZATION_ENABLED}
+      N8N_SECURE_COOKIE: ${N8N_SECURE_COOKIE}
+      N8N_HOST: ${N8N_HOST}
+      N8N_PROTOCOL: ${N8N_PROTOCOL}
+      WEBHOOK_URL: ${WEBHOOK_URL}
+      GATEWAY_ADMIN_TOKEN: ${GATEWAY_ADMIN_TOKEN}
+      TELEGRAM_ALLOWED_CHAT_IDS: ${TELEGRAM_ALLOWED_CHAT_IDS}
+      EXECUTIONS_DATA_PRUNE: "true"
+      EXECUTIONS_DATA_MAX_AGE: "168"
+    volumes:
+      - n8n-data:/home/node/.n8n
+    networks: [control, n8n-egress]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    mem_limit: 1g
+
+  telegram-poller:
+    build: ./telegram_poller
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN}
+      TELEGRAM_POLL_SECRET: ${TELEGRAM_POLL_SECRET}
+      N8N_TELEGRAM_WEBHOOK: http://n8n:5678/webhook/bug-bounty-telegram
+    volumes:
+      - telegram-poller-data:/data
+    networks: [control, n8n-egress]
+    depends_on:
+      n8n:
+        condition: service_started
+    cpus: 0.25
+    mem_limit: 256m
+    pids_limit: 64
+
+  nim-proxy:
+    build: ./nim_proxy
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      NIM_UPSTREAM_URL: ${NIM_UPSTREAM_URL}
+    networks: [planner-net, recon-net, webapp-net, lateral-net, browser-net, validator-net, reporter-net, nim-egress]
+    cpus: 0.5
+    mem_limit: 512m
+    pids_limit: 128
+
+  mcp-gateway:
+    build: ./gateway
+    restart: unless-stopped
+    user: "1000:1000"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp:rw,nosuid,size=512m,uid=1000,gid=1000
+    environment:
+      DATABASE_URL: postgresql://bounty:${POSTGRES_PASSWORD}@postgres:5432/bounty
+      GATEWAY_ADMIN_TOKEN: ${GATEWAY_ADMIN_TOKEN}
+      AGENT_DISPATCH_TOKEN: ${AGENT_DISPATCH_TOKEN}
+      MCP_TOKEN_RECON: ${MCP_TOKEN_RECON}
+      MCP_TOKEN_WEBAPP: ${MCP_TOKEN_WEBAPP}
+      MCP_TOKEN_BROWSER: ${MCP_TOKEN_BROWSER}
+      MCP_TOKEN_LATERAL: ${MCP_TOKEN_LATERAL}
+      MCP_TOKEN_VALIDATOR: ${MCP_TOKEN_VALIDATOR}
+      VALIDATION_THRESHOLD: ${VALIDATION_THRESHOLD}
+      REQUESTS_PER_SECOND: ${REQUESTS_PER_SECOND}
+      MAX_ENUM_RESULTS: ${MAX_ENUM_RESULTS}
+      SECURITY_CONTACT: ${SECURITY_CONTACT}
+      BUGCROWD_SUBMISSION_URL: ${BUGCROWD_SUBMISSION_URL}
+      INTIGRITI_SUBMISSION_URL: ${INTIGRITI_SUBMISSION_URL}
+    volumes:
+      - ./runtime/scope:/scope
+      - evidence:/evidence
+    networks: [control, planner-net, recon-net, webapp-net, lateral-net, browser-net, validator-net, reporter-net, target-egress]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    cpus: 2.0
+    mem_limit: 3g
+    pids_limit: 512
+
+  planner-agent:
+    <<: *agent-common
+    environment:
+      <<: *agent-environment
+      AGENT_ROLE: planner
+      NVIDIA_API_KEY: ${NVIDIA_API_KEY_PLANNER}
+    volumes:
+      - ./agents/prompts/planner.md:/opt/soul.md:ro
+      - ./runtime/scope:/scope:ro
+      - evidence:/evidence:ro
+    networks: [planner-net]
+
+  recon-agent:
+    <<: *agent-common
+    environment:
+      <<: *agent-environment
+      AGENT_ROLE: recon
+      NVIDIA_API_KEY: ${NVIDIA_API_KEY_RECON}
+      MCP_AGENT_TOKEN: ${MCP_TOKEN_RECON}
+    volumes:
+      - ./agents/prompts/recon.md:/opt/soul.md:ro
+      - ./runtime/scope:/scope:ro
+      - evidence:/evidence:ro
+    networks: [recon-net]
+
+  webapp-agent:
+    <<: *agent-common
+    environment:
+      <<: *agent-environment
+      AGENT_ROLE: webapp
+      NVIDIA_API_KEY: ${NVIDIA_API_KEY_WEBAPP}
+      MCP_AGENT_TOKEN: ${MCP_TOKEN_WEBAPP}
+    volumes:
+      - ./agents/prompts/webapp.md:/opt/soul.md:ro
+      - ./runtime/scope:/scope:ro
+      - evidence:/evidence:ro
+    networks: [webapp-net]
+
+  lateral-agent:
+    <<: *agent-common
+    environment:
+      <<: *agent-environment
+      AGENT_ROLE: lateral
+      NVIDIA_API_KEY: ${NVIDIA_API_KEY_LATERAL}
+      NVIDIA_BASE_URL: http://nim-proxy:8080/creative/v1
+      MCP_AGENT_TOKEN: ${MCP_TOKEN_LATERAL}
+    volumes:
+      - ./agents/prompts/lateral.md:/opt/soul.md:ro
+      - ./runtime/scope:/scope:ro
+      - evidence:/evidence:ro
+    networks: [lateral-net]
+
+  browser-agent:
+    <<: *agent-common
+    environment:
+      <<: *agent-environment
+      AGENT_ROLE: browser
+      NVIDIA_API_KEY: ${NVIDIA_API_KEY_BROWSER}
+      MCP_AGENT_TOKEN: ${MCP_TOKEN_BROWSER}
+    volumes:
+      - ./agents/prompts/browser.md:/opt/soul.md:ro
+      - ./runtime/scope:/scope:ro
+      - evidence:/evidence:ro
+    networks: [browser-net]
+
+  validator-agent:
+    <<: *agent-common
+    environment:
+      <<: *agent-environment
+      AGENT_ROLE: validator
+      NVIDIA_API_KEY: ${NVIDIA_API_KEY_VALIDATOR}
+      NVIDIA_BASE_URL: http://nim-proxy:8080/precise/v1
+      MCP_AGENT_TOKEN: ${MCP_TOKEN_VALIDATOR}
+    volumes:
+      - ./agents/prompts/validator.md:/opt/soul.md:ro
+      - ./runtime/scope:/scope:ro
+      - evidence:/evidence:ro
+    networks: [validator-net]
+
+  reporter-agent:
+    <<: *agent-common
+    environment:
+      <<: *agent-environment
+      AGENT_ROLE: reporter
+      NVIDIA_API_KEY: ${NVIDIA_API_KEY_REPORTER}
+    volumes:
+      - ./agents/prompts/reporter.md:/opt/soul.md:ro
+      - ./runtime/scope:/scope:ro
+      - evidence:/evidence:ro
+    networks: [reporter-net]
+
+volumes:
+  postgres-data:
+  n8n-data:
+  evidence:
+  telegram-poller-data:
+
+networks:
+  control:
+    internal: true
+  planner-net:
+    internal: true
+  recon-net:
+    internal: true
+  webapp-net:
+    internal: true
+  lateral-net:
+    internal: true
+  browser-net:
+    internal: true
+  validator-net:
+    internal: true
+  reporter-net:
+    internal: true
+  target-egress:
+  nim-egress:
+  n8n-egress:

@@ -1,0 +1,403 @@
+from __future__ import annotations
+
+import asyncio
+import base64
+import hmac
+import json
+import os
+import re
+import secrets
+import uuid
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+
+import httpx
+from fastapi import Body, Depends, FastAPI, HTTPException, Request
+from psycopg.types.json import Jsonb
+
+import database as db
+import tools
+from gates import approval_allowed, validation_status
+from platforms import PlatformError, fetch_scope, submit_report
+from scope import Scope, ScopeError
+
+ADMIN_TOKEN = os.environ["GATEWAY_ADMIN_TOKEN"]
+DISPATCH_TOKEN = os.environ["AGENT_DISPATCH_TOKEN"]
+THRESHOLD = max(0.85, float(os.environ.get("VALIDATION_THRESHOLD", "0.85")))
+
+
+@asynccontextmanager
+async def lifespan(_):
+    async with tools.mcp.session_manager.run():
+        try:
+            yield
+        finally:
+            await tools.mailtm.close()
+
+
+app = FastAPI(title="Scoped Bug Bounty Gateway", lifespan=lifespan)
+app.mount("/mcp", tools.mcp.streamable_http_app())
+app.add_middleware(tools.MCPAuthMiddleware)
+
+
+def admin(request: Request):
+    expected = f"Bearer {ADMIN_TOKEN}"
+    if not hmac.compare_digest(request.headers.get("Authorization", ""), expected):
+        raise HTTPException(401, "unauthorized")
+
+
+def agent_role(request: Request) -> str:
+    token = request.headers.get("Authorization", "").removeprefix("Bearer ")
+    role = tools.ROLE_TOKENS.get(token)
+    if not role:
+        raise HTTPException(401, "unauthorized")
+    return role
+
+
+def run_or_404(run_id: str) -> dict:
+    if not re.fullmatch(r"[0-9a-f-]{36}", run_id):
+        raise HTTPException(404, "run not found")
+    run = db.get_run(run_id)
+    if not run:
+        raise HTTPException(404, "run not found")
+    return run
+
+
+def scope_json(run: dict) -> dict:
+    return json.loads(Path(run["scope_path"]).read_text())
+
+
+def write_scope(run_id: str, parsed: dict, rules: list[dict]) -> str:
+    path = Path("/scope") / f"{run_id}.json"
+    document = {
+        "schema_version": 1,
+        "program_url": parsed["program_url"],
+        "platform": parsed["platform"],
+        "handle": parsed["handle"],
+        "fetched_at": datetime.now(timezone.utc).isoformat(),
+        "rules": rules,
+    }
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(document, indent=2, ensure_ascii=False))
+    temporary.chmod(0o444)
+    temporary.replace(path)
+    return str(path)
+
+
+async def invoke_agent(role: str, task: str, run_id: str, input_data: dict) -> dict:
+    payload = {"task": task, "run_id": run_id, "input": input_data}
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(1900, connect=10)) as client:
+            response = await client.post(
+                f"http://{role}-agent:8000/run",
+                json=payload,
+                headers={"Authorization": f"Bearer {DISPATCH_TOKEN}"},
+            )
+        result = response.json()
+    except (httpx.HTTPError, json.JSONDecodeError) as exc:
+        raise RuntimeError(f"{role} agent is unavailable") from exc
+    if response.status_code != 200 or not result.get("ok"):
+        raise RuntimeError(f"{role} agent failed: {str(result.get('error', 'unknown error'))[-1000:]}")
+    if not isinstance(result.get("result"), dict):
+        raise RuntimeError(f"{role} agent returned an invalid result")
+    return result["result"]
+
+
+def load_evidence(run_id: str, evidence_ids: list[str]) -> list[dict]:
+    documents = []
+    root = Path("/evidence").resolve()
+    for evidence in db.get_evidence(run_id, evidence_ids)[:30]:
+        item = {"id": evidence["id"], "kind": evidence["kind"], "metadata": evidence["metadata"]}
+        path = Path(evidence["path"]).resolve()
+        if not path.is_relative_to(root) or path.suffix != ".json":
+            documents.append(item)
+            continue
+        raw = path.read_text(errors="replace")[:2_000_000]
+        try:
+            item["document"] = json.loads(raw)
+        except json.JSONDecodeError:
+            item["document"] = raw
+        documents.append(item)
+    return documents
+
+
+def validate_result(run: dict, result: dict) -> tuple[list[dict], list[dict]]:
+    if len(json.dumps(result)) > 4_000_000:
+        raise ValueError("agent result is too large")
+    assets, findings = result.get("assets", []), result.get("findings", [])
+    if not isinstance(assets, list) or not isinstance(findings, list) or len(assets) > 1000 or len(findings) > 50:
+        raise ValueError("invalid agent result collections")
+    scope = Scope.load(run["scope_path"])
+    clean_assets = []
+    for asset in assets:
+        value = str(asset.get("value", ""))
+        scope.check_asset(value)
+        clean_assets.append({
+            "type": str(asset.get("type", "url"))[:30], "value": value,
+            "metadata": asset.get("metadata", {}) if isinstance(asset.get("metadata", {}), dict) else {},
+        })
+    clean_findings = []
+    for finding in findings:
+        title, description = str(finding.get("title", "")).strip(), str(finding.get("description", "")).strip()
+        asset = str(finding.get("asset", ""))
+        if not title or not description or len(title) > 500 or len(description) > 50000:
+            raise ValueError("finding title/description is missing or too long")
+        scope.check_asset(asset)
+        evidence = finding.get("evidence", [])
+        steps = finding.get("steps", [])
+        if not isinstance(evidence, list) or not all(isinstance(v, str) for v in evidence):
+            raise ValueError("invalid finding evidence")
+        if not isinstance(steps, list) or len(steps) > 100:
+            raise ValueError("invalid finding steps")
+        known = {row["id"] for row in db.get_evidence(run["id"], evidence)}
+        if set(evidence) != known:
+            raise ValueError("finding references unknown evidence")
+        clean_findings.append({
+            "title": title, "asset": asset, "description": description,
+            "steps": [str(step)[:10000] for step in steps], "evidence": list(dict.fromkeys(evidence)),
+        })
+    return clean_assets, clean_findings
+
+
+@app.get("/health")
+def health():
+    return {"status": "ok"}
+
+
+@app.post("/control/runs", dependencies=[Depends(admin)])
+async def create_run(request: Request, body: dict = Body(...)):
+    program_url = str(body.get("program_url", ""))
+    chat_id = str(body.get("chat_id", ""))
+    if not chat_id or len(chat_id) > 100:
+        raise HTTPException(400, "invalid chat ID")
+    parsed, rules = await fetch_scope(program_url, request.headers.get("X-Platform-Authorization"))
+    run_id = str(uuid.uuid4())
+    scope_path = write_scope(run_id, parsed, rules)
+    run = db.create_run({"id": run_id, **parsed, "scope_path": scope_path, "chat_id": chat_id})
+    return {"run_id": run_id, "platform": run["platform"], "chat_id": chat_id, "scope_count": sum(r["in_scope"] for r in rules), "scope_path": scope_path}
+
+
+@app.post("/control/runs/{run_id}/credentials", dependencies=[Depends(admin)])
+def grant_credentials(run_id: str, request: Request, body: dict = Body(...)):
+    run = run_or_404(run_id)
+    if not body.get("automation_confirmed") or not hmac.compare_digest(run["chat_id"], str(body.get("chat_id", ""))):
+        raise HTTPException(403, "automation policy and chat ownership must be confirmed")
+    if run["status"] not in ("intake", "ready", "planned", "validating"):
+        raise HTTPException(409, "credentials cannot be renewed in this run state")
+    encoded = request.headers.get("X-Test-Accounts", "")
+    try:
+        accounts = json.loads(base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4)))
+    except (ValueError, json.JSONDecodeError) as exc:
+        raise HTTPException(400, "invalid test-account vault value") from exc
+    if not isinstance(accounts, list) or len(accounts) != 2:
+        raise HTTPException(400, "exactly two test accounts are required")
+    for account in accounts:
+        if not isinstance(account, dict) or any(not isinstance(account.get(k), str) or not account[k] or len(account[k]) > 1024 for k in ("username", "password")):
+            raise HTTPException(400, "each account needs a username and password")
+    tools.store_credential_grant(run_id, accounts)
+    resume_validation = run["status"] == "validating"
+    db.update_run(run_id, **({"automation_confirmed": True} if resume_validation else {"status": "ready", "automation_confirmed": True}))
+    return {"run_id": run_id, "accounts_granted": 2, "automation_confirmed": True, "next_action": "collect" if resume_validation else "plan"}
+
+
+@app.post("/agent/runs/{run_id}/result")
+def store_agent_result(run_id: str, body: dict = Body(...), role: str = Depends(agent_role)):
+    if role not in ("recon", "webapp", "browser", "lateral"):
+        raise HTTPException(403, "role cannot submit specialist results")
+    run = run_or_404(run_id)
+    if run["status"] != "testing":
+        raise HTTPException(409, "run is not in testing state")
+    assets, findings = validate_result(run, body)
+    asset_count = db.add_assets(run_id, role, assets)
+    finding_ids = db.add_findings(run_id, role, findings)
+    return {"assets_added": asset_count, "finding_ids": finding_ids}
+
+
+@app.post("/control/runs/{run_id}/plan", dependencies=[Depends(admin)])
+async def plan(run_id: str):
+    run = run_or_404(run_id)
+    if run["status"] != "ready" or not run.get("automation_confirmed") or not tools.has_credential_grant(run_id):
+        raise HTTPException(409, "run needs policy confirmation and two unexpired account grants")
+    document = scope_json(run)
+    result = await invoke_agent("planner", "plan", run_id, {"scope": document})
+    workstreams = result.get("workstreams")
+    if not isinstance(workstreams, dict) or set(workstreams) != {"recon", "webapp", "browser"}:
+        raise ValueError("planner must return recon, webapp, and browser workstreams")
+    scope = Scope.load(run["scope_path"])
+    for value in workstreams.values():
+        if not isinstance(value, dict) or not isinstance(value.get("objective"), str) or not isinstance(value.get("assets"), list):
+            raise ValueError("invalid workstream")
+        for asset in value["assets"]:
+            scope.check_workstream_asset(str(asset))
+    db.update_run(run_id, status="planned", workstreams=Jsonb(workstreams))
+    return {"run_id": run_id, "workstreams": workstreams}
+
+
+@app.post("/control/runs/{run_id}/dispatch", dependencies=[Depends(admin)])
+async def dispatch(run_id: str):
+    run = run_or_404(run_id)
+    if run["status"] != "planned" or not tools.has_credential_grant(run_id):
+        raise HTTPException(409, "run is not planned or account grants expired")
+    db.update_run(run_id, status="testing")
+
+    async def execute(role: str):
+        workstream = run["workstreams"].get(role, {})
+        if not workstream.get("assets"):
+            return role, {"skipped": True}
+        result = await invoke_agent(role, "execute", run_id, {
+            "scope": scope_json(run), "workstream": workstream,
+        })
+        return role, result
+
+    results = await asyncio.gather(*(execute(role) for role in ("recon", "webapp", "browser")), return_exceptions=True)
+    failures = {}
+    for role, result in zip(("recon", "webapp", "browser"), results):
+        if isinstance(result, Exception):
+            failures[role] = str(result)[-500:]
+    if failures:
+        db.update_run(run_id, status="test_failed")
+        raise HTTPException(502, {"message": "specialist execution failed", "failures": failures})
+    findings = db.list_findings(run_id)
+    lateral_error = None
+    if findings:
+        lateral_input = {
+            "scope": scope_json(run), "findings": findings,
+            "evidence": load_evidence(run_id, list({eid for finding in findings for eid in finding["evidence"]})),
+        }
+        try:
+            await invoke_agent("lateral", "execute", run_id, lateral_input)
+        except Exception as exc:
+            # Existing candidates must still reach independent validation.
+            lateral_error = str(exc)[-500:]
+    else:
+        db.update_run(run_id, status="no_findings")
+    return {"run_id": run_id, "status": db.get_run(run_id)["status"], "findings": len(db.list_findings(run_id)), "assets": db.count_assets(run_id), "lateral_error": lateral_error}
+
+
+@app.get("/control/runs/{run_id}/findings", dependencies=[Depends(admin)])
+def findings(run_id: str, status: str | None = None):
+    run = run_or_404(run_id)
+    if status == "pending" and run["status"] == "testing":
+        db.update_run(run_id, status="validating")
+    return {"run_id": run_id, "chat_id": run["chat_id"], "findings": db.list_findings(run_id, status)}
+
+
+@app.post("/control/runs/{run_id}/findings/{finding_id}/validate", dependencies=[Depends(admin)])
+async def validate(run_id: str, finding_id: str):
+    run = run_or_404(run_id)
+    if run["status"] != "validating":
+        raise HTTPException(409, "run is not in validation state")
+    finding = db.get_finding(run_id, finding_id)
+    if not finding or finding["status"] != "pending":
+        raise HTTPException(404, "pending finding not found")
+    candidate = {key: finding[key] for key in ("id", "title", "asset", "description", "steps", "evidence")}
+    result = await invoke_agent("validator", "validate", run_id, {
+        "scope": scope_json(run), "finding": candidate, "evidence": load_evidence(run_id, finding["evidence"]),
+    })
+    confidence, reproduced = result.get("confidence"), result.get("reproduced")
+    if isinstance(confidence, bool) or not isinstance(confidence, (int, float)) or not isinstance(reproduced, bool):
+        raise ValueError("validator returned invalid confidence/reproduced values")
+    status = validation_status(float(confidence), reproduced, THRESHOLD)
+    evidence = result.get("evidence", [])
+    if not isinstance(evidence, list) or not all(isinstance(v, str) for v in evidence):
+        raise ValueError("invalid validator evidence")
+    known = {row["id"] for row in db.get_evidence(run_id, evidence)}
+    if set(evidence) != known:
+        raise ValueError("validator references unknown evidence")
+    db.add_validation_evidence(finding_id, evidence)
+    db.set_validation(run_id, finding_id, status, float(confidence), str(result.get("notes", ""))[:50000])
+    return {"finding_id": finding_id, "status": status, "confidence": confidence, "notes": result.get("notes", "")}
+
+
+@app.post("/control/runs/{run_id}/report", dependencies=[Depends(admin)])
+async def report(run_id: str):
+    run = run_or_404(run_id)
+    if run["status"] not in ("validating", "validation_complete"):
+        raise HTTPException(409, "run is not ready for reporting")
+    if db.list_findings(run_id, "pending"):
+        raise HTTPException(409, "pending findings remain")
+    validated = db.list_findings(run_id, "validated")
+    if not validated or any(float(f["confidence"]) < THRESHOLD for f in validated):
+        raise HTTPException(409, "no independently validated findings are reportable")
+    reporter_input = [{
+        "id": f["id"], "title": f["title"], "asset": f["asset"], "description": f["description"],
+        "steps": f["steps"], "evidence": f["evidence"], "confidence": f["confidence"],
+    } for f in validated]
+    result = await invoke_agent("reporter", "report", run_id, {"platform": run["platform"], "findings": reporter_input})
+    reports = result.get("reports")
+    if not isinstance(reports, list) or {r.get("finding_id") for r in reports} != {f["id"] for f in validated}:
+        raise ValueError("reporter must return exactly one report for every validated finding")
+    by_id = {f["id"]: f for f in validated}
+    for report_value in reports:
+        original = by_id[report_value["finding_id"]]
+        submission = report_value.get("submission", {})
+        if report_value.get("asset") != original["asset"] or not isinstance(submission, dict) or not submission.get("title") or not submission.get("description"):
+            raise ValueError("report asset or submission is invalid")
+        if report_value.get("severity") not in ("critical", "high", "medium", "low"):
+            raise ValueError("report severity is invalid")
+    # Fits Telegram's 64-byte callback_data limit with the run UUID and action prefix.
+    challenge = secrets.token_hex(8)
+    db.save_reports(run_id, reports, challenge)
+    return {"run_id": run_id, "chat_id": run["chat_id"], "platform": run["platform"], "approval_challenge": challenge, "reports": reports}
+
+
+@app.post("/control/runs/{run_id}/decision", dependencies=[Depends(admin)])
+def decision(run_id: str, body: dict = Body(...)):
+    run = run_or_404(run_id)
+    findings = db.list_findings(run_id, "validated")
+    if not approval_allowed(run, findings, str(body.get("challenge", "")), str(body.get("chat_id", ""))):
+        raise HTTPException(403, "approval gate rejected the decision")
+    choice = body.get("decision")
+    if choice not in ("approve", "reject"):
+        raise HTTPException(400, "decision must be approve or reject")
+    approved = choice == "approve"
+    db.record_decision(run_id, approved, str(body.get("feedback", ""))[:20000])
+    tools.revoke_credential_grant(run_id)
+    return {"run_id": run_id, "decision": choice, "platform": run["platform"], "chat_id": run["chat_id"]}
+
+
+@app.post("/control/runs/{run_id}/submit", dependencies=[Depends(admin)])
+async def submit(run_id: str, request: Request):
+    run = run_or_404(run_id)
+    if run["status"] != "approved" or not db.begin_submission(run_id):
+        raise HTTPException(403, "submission requires an approved run")
+    reports = [f for f in db.list_findings(run_id, "validated") if f.get("report")]
+    if not reports:
+        db.update_run(run_id, status="approved")
+        raise HTTPException(409, "no reports to submit")
+    submitted = []
+    try:
+        for finding in reports:
+            if finding.get("external_id"):
+                submitted.append({"finding_id": finding["id"], "external_id": finding["external_id"]})
+                continue
+            external_id = await submit_report(run, finding["report"], request.headers.get("X-Platform-Authorization"))
+            db.mark_submitted(run_id, finding["id"], external_id, False)
+            submitted.append({"finding_id": finding["id"], "external_id": external_id})
+    except Exception:
+        db.update_run(run_id, status="approved")
+        raise
+    db.update_run(run_id, status="submitted")
+    if run["platform"] == "hackerone":
+        for item in submitted:
+            item["note"] = "HackerOne API created a report intent; finish any platform-required fields in the UI."
+    return {"run_id": run_id, "status": "submitted", "submitted": submitted}
+
+
+@app.exception_handler(ScopeError)
+async def scope_error(_, exc: ScopeError):
+    from fastapi.responses import JSONResponse
+    return JSONResponse({"error": str(exc)}, status_code=403)
+
+
+@app.exception_handler(PlatformError)
+async def platform_error(_, exc: PlatformError):
+    from fastapi.responses import JSONResponse
+    return JSONResponse({"error": str(exc)}, status_code=502)
+
+
+@app.exception_handler(ValueError)
+async def value_error(_, exc: ValueError):
+    from fastapi.responses import JSONResponse
+    return JSONResponse({"error": str(exc)}, status_code=400)

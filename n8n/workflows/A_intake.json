@@ -1,0 +1,576 @@
+{
+  "id": "PollAIntake00002",
+  "name": "Bug Bounty A — Intake",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "bug-bounty-telegram",
+        "responseMode": "onReceived",
+        "authentication": "headerAuth",
+        "options": {}
+      },
+      "id": "a-telegram-webhook",
+      "webhookId": "28f95c9e-5074-47b5-815e-c18a43cb7005",
+      "name": "Telegram Update Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -900,
+        0
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "TelegramPollSecret01",
+          "name": "Telegram Poll Webhook"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return $input.all().map(item => ({json: item.json.body}));"
+      },
+      "id": "a-unpack",
+      "name": "Unpack Polled Telegram Updates",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -700,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const results = [];\nconst allowed = ($env.TELEGRAM_ALLOWED_CHAT_IDS || '').split(',').map(v => v.trim()).filter(Boolean);\nfor (const item of $input.all()) {\n  const update = item.json;\n  const chatId = String(update.message?.chat?.id ?? update.callback_query?.message?.chat?.id ?? '');\n  if (!allowed.includes(chatId)) continue;\n  const text = update.message?.text || '';\n  const target = text.match(/^\\/target\\s+(https:\\/\\/\\S+)\\s*$/);\n  if (target) {\n    const host = target[1].slice(8).split('/')[0].toLowerCase();\n    const platform = host.endsWith('hackerone.com') ? 'hackerone' : host.endsWith('bugcrowd.com') ? 'bugcrowd' : 'intigriti';\n    results.push({json: {route: 'target', program_url: target[1], chat_id: chatId, platform}});\n    continue;\n  }\n  const dispatch = text.match(/^\\/dispatch\\s+([0-9a-f-]{36})\\s*$/);\n  if (dispatch) {\n    results.push({json: {route: 'dispatch', run_id: dispatch[1], chat_id: chatId}});\n    continue;\n  }\n  const decision = String(update.callback_query?.data || '').match(/^([ar]):([0-9a-f-]{36}):([0-9a-f]{16})$/);\n  if (decision) {\n    results.push({json: {route: 'decision', decision: decision[1] === 'a' ? 'approve' : 'reject', run_id: decision[2], challenge: decision[3], chat_id: chatId, feedback: decision[1] === 'a' ? '' : 'Rejected by the allowlisted Telegram user.'}});\n    continue;\n  }\n  if (text) results.push({json: {route: 'help', chat_id: chatId}});\n}\nreturn results;"
+      },
+      "id": "a-parse",
+      "name": "Route Telegram Update",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -660,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "a-is-target",
+              "leftValue": "={{ $json.route }}",
+              "rightValue": "target",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "a-if-target",
+      "name": "Target Command?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        -500,
+        -200
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "a-is-dispatch",
+              "leftValue": "={{ $json.route }}",
+              "rightValue": "dispatch",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "a-if-dispatch",
+      "name": "Dispatch Command?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        -500,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://n8n:5678/webhook/bug-bounty-dispatch",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{JSON.stringify({run_id: $json.run_id, chat_id: $json.chat_id})}}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "a-call-dispatch",
+      "name": "Call Dispatch Workflow",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -220,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://n8n:5678/webhook/bug-bounty-decision",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{JSON.stringify({decision: $json.decision, run_id: $json.run_id, challenge: $json.challenge, chat_id: $json.chat_id, feedback: $json.feedback})}}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "a-call-decision",
+      "name": "Call Approval Workflow",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -220,
+        560
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "a-is-h1",
+              "leftValue": "={{ $json.platform }}",
+              "rightValue": "hackerone",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "a-if-h1",
+      "name": "HackerOne?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        -420,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "a-is-bc",
+              "leftValue": "={{ $json.platform }}",
+              "rightValue": "bugcrowd",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "a-if-bc",
+      "name": "Bugcrowd?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        -180,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://mcp-gateway:8000/control/runs",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpCustomAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{$env.GATEWAY_ADMIN_TOKEN}}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{JSON.stringify({program_url: $json.program_url, chat_id: $json.chat_id})}}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "a-create-h1",
+      "name": "Fetch HackerOne Scope",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        60,
+        -220
+      ],
+      "credentials": {
+        "httpCustomAuth": {
+          "id": "SET_IN_N8N",
+          "name": "HackerOne Platform API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://mcp-gateway:8000/control/runs",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpCustomAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{$env.GATEWAY_ADMIN_TOKEN}}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{JSON.stringify({program_url: $json.program_url, chat_id: $json.chat_id})}}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "a-create-bc",
+      "name": "Fetch Bugcrowd Scope",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        60,
+        60
+      ],
+      "credentials": {
+        "httpCustomAuth": {
+          "id": "SET_IN_N8N",
+          "name": "Bugcrowd Platform API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://mcp-gateway:8000/control/runs",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpCustomAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{$env.GATEWAY_ADMIN_TOKEN}}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{JSON.stringify({program_url: $json.program_url, chat_id: $json.chat_id})}}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "a-create-it",
+      "name": "Fetch Intigriti Scope",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        60,
+        340
+      ],
+      "credentials": {
+        "httpCustomAuth": {
+          "id": "SET_IN_N8N",
+          "name": "Intigriti Platform API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "a-is-help",
+              "leftValue": "={{ $json.route }}",
+              "rightValue": "help",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "a-if-help",
+      "name": "Help Command?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        -220,
+        760
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "={{ $json.chat_id }}",
+        "text": "=Available commands:\n/target https://hackerone.com/PROGRAM\n/dispatch RUN_ID\n\nThe target command fetches scope; dispatch requires two vaulted test accounts and explicit automation confirmation.",
+        "additionalFields": {}
+      },
+      "id": "a-help",
+      "name": "Send Telegram Help",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        40,
+        760
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "sgJWRrLeu6vkdqZB",
+          "name": "Telegram account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "={{ $json.chat_id }}",
+        "text": "=Scope fetched for run `{{$json.run_id}}` ({{$json.scope_count}} in-scope web assets).\n\nReview `runtime/scope/{{$json.run_id}}.json` and the program's automation policy. Store exactly two test accounts in the n8n credential **Test Account Vault**. Then send `/dispatch {{$json.run_id}}` to explicitly confirm automation is allowed.",
+        "additionalFields": {
+          "parse_mode": "Markdown"
+        }
+      },
+      "id": "a-confirm",
+      "name": "Send Scope and Credential Instructions",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        340,
+        0
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "sgJWRrLeu6vkdqZB",
+          "name": "Telegram account"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Telegram Update Webhook": {
+      "main": [
+        [
+          {
+            "node": "Unpack Polled Telegram Updates",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Unpack Polled Telegram Updates": {
+      "main": [
+        [
+          {
+            "node": "Route Telegram Update",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route Telegram Update": {
+      "main": [
+        [
+          {
+            "node": "Target Command?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Target Command?": {
+      "main": [
+        [
+          {
+            "node": "HackerOne?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Dispatch Command?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Dispatch Command?": {
+      "main": [
+        [
+          {
+            "node": "Call Dispatch Workflow",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Help Command?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Help Command?": {
+      "main": [
+        [
+          {
+            "node": "Send Telegram Help",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Call Approval Workflow",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HackerOne?": {
+      "main": [
+        [
+          {
+            "node": "Fetch HackerOne Scope",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Bugcrowd?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Bugcrowd?": {
+      "main": [
+        [
+          {
+            "node": "Fetch Bugcrowd Scope",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Fetch Intigriti Scope",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch HackerOne Scope": {
+      "main": [
+        [
+          {
+            "node": "Send Scope and Credential Instructions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Bugcrowd Scope": {
+      "main": [
+        [
+          {
+            "node": "Send Scope and Credential Instructions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Intigriti Scope": {
+      "main": [
+        [
+          {
+            "node": "Send Scope and Credential Instructions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true
+  },
+  "active": false
+}

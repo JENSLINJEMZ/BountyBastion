@@ -1,0 +1,12 @@
+{
+  "skills": {
+    "SVG Logo Designer": {
+      "commit": "ca7fbd0e07f824b119030f323da3409bc779f9bc",
+      "computedHash": "e418b0b698948259a10a537a46e81b61ae385dd508889c267c2b3b7acd6680cc",
+      "skillPath": "svg-logo-designer/SKILL.md",
+      "source": "rknall/claude-skills",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}

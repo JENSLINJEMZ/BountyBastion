@@ -1,0 +1,113 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900" viewBox="0 0 1600 900" role="img" aria-labelledby="title desc">
+  <title id="title">BountyBastion</title>
+  <desc id="desc">A fortified shield with a scope crosshair and approval check, representing scoped agents, independently proven findings, and human-approved submissions.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#07101F"/>
+      <stop offset="0.52" stop-color="#0D1830"/>
+      <stop offset="1" stop-color="#111D3C"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.28" cy="0.45" r="0.7">
+      <stop offset="0" stop-color="#4F46E5" stop-opacity="0.34"/>
+      <stop offset="0.55" stop-color="#22D3EE" stop-opacity="0.09"/>
+      <stop offset="1" stop-color="#07101F" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#818CF8"/>
+      <stop offset="1" stop-color="#22D3EE"/>
+    </linearGradient>
+    <linearGradient id="shield" x1="0" y1="0" x2="0.8" y2="1">
+      <stop offset="0" stop-color="#1D315D"/>
+      <stop offset="1" stop-color="#101C38"/>
+    </linearGradient>
+    <pattern id="grid" width="64" height="64" patternUnits="userSpaceOnUse">
+      <path d="M64 0H0V64" fill="none" stroke="#94A3B8" stroke-opacity="0.055"/>
+    </pattern>
+    <filter id="shadow" x="-30%" y="-30%" width="160%" height="160%">
+      <feDropShadow dx="0" dy="18" stdDeviation="24" flood-color="#020617" flood-opacity="0.55"/>
+    </filter>
+    <filter id="softGlow" x="-80%" y="-80%" width="260%" height="260%">
+      <feGaussianBlur stdDeviation="7" result="blur"/>
+      <feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+
+  <rect width="1600" height="900" fill="url(#bg)"/>
+  <rect width="1600" height="900" fill="url(#glow)"/>
+  <rect width="1600" height="900" fill="url(#grid)"/>
+  <path d="M0 756C336 662 570 770 846 716C1122 662 1344 602 1600 682V900H0Z" fill="#070D1B" fill-opacity="0.72"/>
+
+  <!-- Multi-agent constellation -->
+  <g fill="none" stroke="url(#accent)" stroke-width="3" stroke-opacity="0.46">
+    <path d="M302 185L174 102M302 185L435 86M302 185L508 194M302 185L177 331M302 185L454 332"/>
+  </g>
+  <g fill="#0B1630" stroke="url(#accent)" stroke-width="4">
+    <circle cx="174" cy="102" r="31"/><circle cx="435" cy="86" r="31"/>
+    <circle cx="508" cy="194" r="31"/><circle cx="177" cy="331" r="31"/><circle cx="454" cy="332" r="31"/>
+  </g>
+  <g fill="#A5B4FC">
+    <circle cx="174" cy="102" r="8"/><circle cx="435" cy="86" r="8"/>
+    <circle cx="508" cy="194" r="8"/><circle cx="177" cy="331" r="8"/><circle cx="454" cy="332" r="8"/>
+  </g>
+
+  <!-- Bastion shield -->
+  <g filter="url(#shadow)">
+    <path d="M302 171L472 257V397C472 520 405 625 302 688C199 625 132 520 132 397V257Z" fill="url(#shield)" stroke="url(#accent)" stroke-width="8"/>
+    <path d="M302 207L438 278V397C438 499 385 588 302 644C219 588 166 499 166 397V278Z" fill="none" stroke="#93C5FD" stroke-opacity="0.2" stroke-width="3"/>
+  </g>
+
+  <!-- Fortress -->
+  <g fill="#E6EDFF">
+    <path d="M218 371H249V326H280V355H310V326H341V371H369V501H218Z"/>
+    <path d="M211 360H241V387H211ZM269 360H296V387H269ZM320 360H347V387H320ZM361 360H377V387H361Z"/>
+  </g>
+  <path d="M266 501V455C266 435 282 419 302 419C322 419 338 435 338 455V501Z" fill="#0D1830"/>
+  <path d="M249 501H355" stroke="#818CF8" stroke-width="8" stroke-linecap="round"/>
+
+  <!-- Scope crosshair -->
+  <g fill="none" stroke="#22D3EE" stroke-width="7" stroke-linecap="round" filter="url(#softGlow)">
+    <circle cx="302" cy="431" r="52" stroke-opacity="0.82"/>
+    <path d="M302 359V383M302 479V503M230 431H254M350 431H374"/>
+  </g>
+  <circle cx="302" cy="431" r="10" fill="#22D3EE"/>
+
+  <!-- Human approval check -->
+  <g filter="url(#softGlow)">
+    <circle cx="419" cy="547" r="64" fill="#062B2A" stroke="#34D399" stroke-width="7"/>
+    <path d="M386 547L408 569L453 521" fill="none" stroke="#6EE7B7" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+
+  <!-- Brand -->
+  <g font-family="Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif">
+    <text x="650" y="294" fill="#A5B4FC" font-size="27" font-weight="650" letter-spacing="7">SCOPED MULTI-AGENT SECURITY</text>
+    <text x="640" y="422" fill="#F8FAFC" font-size="103" font-weight="800" letter-spacing="-4">BountyBastion</text>
+    <rect x="648" y="469" width="110" height="6" rx="3" fill="url(#accent)"/>
+    <text x="650" y="544" fill="#CBD5E1" font-size="37" font-weight="450">Scoped testing. Proven findings.</text>
+    <text x="650" y="596" fill="#CBD5E1" font-size="37" font-weight="450">Human-approved submissions.</text>
+  </g>
+
+  <!-- Trust pillars -->
+  <g font-family="Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif">
+    <g transform="translate(650 672)">
+      <rect width="260" height="108" rx="22" fill="#111F3D" stroke="#334155"/>
+      <circle cx="42" cy="42" r="18" fill="#1E3A8A" stroke="#818CF8" stroke-width="3"/>
+      <path d="M42 30V54M30 42H54" stroke="#A5B4FC" stroke-width="4" stroke-linecap="round"/>
+      <text x="76" y="48" fill="#E2E8F0" font-size="26" font-weight="700">SCOPE</text>
+      <text x="30" y="85" fill="#94A3B8" font-size="19">Exact-host enforcement</text>
+    </g>
+    <g transform="translate(930 672)">
+      <rect width="260" height="108" rx="22" fill="#111F3D" stroke="#334155"/>
+      <circle cx="42" cy="42" r="18" fill="#083344" stroke="#22D3EE" stroke-width="3"/>
+      <path d="M33 42L40 49L52 34" fill="none" stroke="#67E8F9" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+      <text x="76" y="48" fill="#E2E8F0" font-size="26" font-weight="700">PROVE</text>
+      <text x="30" y="85" fill="#94A3B8" font-size="19">Independent validation</text>
+    </g>
+    <g transform="translate(1210 672)">
+      <rect width="260" height="108" rx="22" fill="#111F3D" stroke="#334155"/>
+      <circle cx="42" cy="42" r="18" fill="#052E2B" stroke="#34D399" stroke-width="3"/>
+      <path d="M34 42L40 48L51 35" fill="none" stroke="#6EE7B7" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+      <text x="76" y="48" fill="#E2E8F0" font-size="26" font-weight="700">APPROVE</text>
+      <text x="30" y="85" fill="#94A3B8" font-size="19">Human gate required</text>
+    </g>
+  </g>
+</svg>

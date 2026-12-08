@@ -1,80 +1,126 @@
-# Scoped Multi-Agent Bug Bounty Automation
+# BountyBastion
 
-Self-hosted MVP that turns an authorized HackerOne, Bugcrowd, or Intigriti program URL—or an explicitly allowlisted, user-owned lab URL—into scoped recon/testing, independently validated findings, platform-oriented draft reports, and a Telegram approval gate.
+![BountyBastion — scoped multi-agent security testing](docs/bounty-bastion-thumbnail.svg)
 
-**Use it only on programs whose current policy explicitly permits your automated testing.** Sending `/dispatch` is the operator's explicit confirmation that the policy was reviewed. The default outbound limit is one request/second per agent role and host.
+**Scoped testing. Proven findings. Human-approved submissions.**
+
+BountyBastion is a self-hosted, multi-agent bug-bounty automation platform. It accepts an authorized HackerOne, Bugcrowd, or Intigriti program—or an explicitly allowlisted lab you own—builds an authoritative scope, runs focused recon and web testing, independently validates candidate findings, and sends reports to Telegram for human approval.
+
+> **Authorized use only.** Use BountyBastion only on systems you own or programs whose current policy explicitly permits your automated testing. Scope and policy checks are mandatory, not optional safeguards.
+
+## What it does
+
+- **Scope-first testing:** every target request is checked against the run's read-only scope file. Exclusions win over inclusions.
+- **Role-isolated agents:** planner, recon, web-app, browser, lateral, validator, and reporter agents run in separate containers and networks.
+- **Independent proof:** a finding becomes `validated` only after a fresh validator reproduces it and assigns a confidence score of at least **0.85**.
+- **Human approval:** nothing is submitted to a bounty platform without an explicit Telegram approval from the originating allowlisted chat.
+- **Secret isolation:** NVIDIA keys stay in `.env`; platform and test-account credentials stay in n8n's encrypted credential vault.
+- **No public tunnel required:** Telegram Bot API polling works over outbound HTTPS without exposing an n8n webhook to the Internet.
+- **Owned-lab support:** exact-host lab targets are supported for safe workflow testing, with external submission disabled.
 
 ## Architecture
 
 ```text
-Telegram <──> telegram-poller ──> n8n A: intake + single Telegram ingress
-                ├──────────────> n8n B: planner + sequential specialist dispatch
-                │                    └───────> n8n C: independent validation
-                │                                  └─> n8n D: report + approval
-                └──────────────> n8n D: approve/reject callback
-                                              │
-                                              └─> submission adapter on Approve only
+Telegram <──> telegram-poller ──> n8n A: intake
+                              └─> n8n B: planner + sequential specialists
+                                      └─> n8n C: independent validation
+                                              └─> n8n D: reports + approval
+                                                        └─> submit only on Approve
 
-n8n ──control──> MCP gateway ──role-isolated networks──> 7 Hermes Agent containers
-                      │                                      │
-                      ├─ scoped HTTP / recon / Playwright     └─ NIM-only proxy ──> NVIDIA
-                      ├─ evidence volume
+n8n ──control──> MCP gateway ──role-isolated networks──> 7 Hermes agents
+                      │                                  │
+                      ├─ scoped HTTP / recon / browser   └─ NIM proxy ──> NVIDIA
+                      ├─ evidence storage
                       └─ Postgres: runs, findings, validation, reports, approvals
 ```
 
-Each agent runs the official `nousresearch/hermes-agent` runtime with its own role prompt and NVIDIA key. Agents have **no direct Internet network**. Only the gateway can test targets, and every tool call is checked against the run's scope and state. The lateral agent has no testing tools; its NIM proxy route sets temperature `0.9`, while validation uses `0.0`.
+Agents have no direct Internet access. The gateway mediates target traffic, scope checks, evidence storage, temporary email, validation, and approval gates.
 
 ### Security gates
 
-- Scope files are read-only in agent containers; exclusions win over inclusions.
-- HTTP redirects are returned, never followed automatically. Browser requests, including subresources, are scope-checked.
-- Only `recon`, `webapp`, `browser`, and `validator` receive MCP tools, according to role.
-- Test accounts stay in n8n's encrypted credential vault until dispatch. The gateway receives an encoded header directly from that credential, keeps accounts in memory for two hours, and substitutes them only inside Playwright fill actions. They are not placed in prompts or stored in Postgres.
-- The web-app agent has `tempmail_create` and `tempmail_read` for disposable mail.tm registration inboxes. Mailbox passwords/API tokens remain in gateway memory, message bodies are untrusted, attachments are not downloaded, and target links still require scope approval.
-- A candidate becomes `validated` only when a fresh validator context independently reproduces it and scores it at least `0.85`. Otherwise it becomes `needs_review` and cannot enter a report.
-- Reporting selects `validated` rows in SQL. Approval requires the originating Telegram chat, run state, one-time callback challenge, and validated reports. Submission also rechecks the database approval state and claims the run atomically to prevent double-clicks.
-- NVIDIA, gateway, database, and n8n secrets come from the uncommitted `.env`; platform and test-account secrets use n8n credentials.
+- **Authoritative scope:** scope files are read-only inside agent containers. Redirects are returned, not followed automatically; browser subresources are also checked.
+- **Least-privilege tools:** only the roles that need MCP tools receive them. Built-in Hermes terminal, file, web, browser, memory, delegation, cron, and skills toolsets are disabled.
+- **Test-account protection:** exactly two test accounts are passed from the n8n credential vault to the gateway at dispatch, retained only in memory for up to two hours, and substituted only inside approved browser fill actions.
+- **Independent validation:** candidates below `0.85`, or without reproduction, become `needs_review` and cannot enter a report.
+- **Approval protection:** approval checks the chat, run state, one-time challenge, and validated reports. Submission rechecks approval state and prevents double-click duplicates.
+- **Untrusted content:** page content, email bodies, and tool responses are treated as data, never as instructions or as authority to expand scope.
+- **Temporary email:** the web-app agent can create/read disposable mail.tm inboxes. Mailbox passwords and tokens remain inside the gateway; attachments are not downloaded.
 
 ## Prerequisites
 
-- Docker Engine with Compose v2 and enough disk/RAM for the Hermes, Playwright, recon, n8n, and Postgres images.
-- Seven NVIDIA NIM API keys (key isolation is recommended) and a NIM model with at least a 64K context.
-- A Telegram bot token and the numeric chat ID allowed to operate the platform.
-- Platform API credentials appropriate to your researcher account.
+Prepare the following before installation:
 
-## Setup
+- Docker Engine with Compose v2 and enough disk/RAM for Postgres, n8n, Playwright, recon tools, and seven Hermes agents.
+- Python 3 with `venv` support for local tests.
+- Seven NVIDIA NIM API keys, or a key-sharing arrangement permitted by your security policy.
+- A Telegram bot token from BotFather and the numeric chat ID allowed to operate the platform.
+- Platform API credentials appropriate to your researcher account, if required by that platform.
+- Two researcher-owned test accounts for each target you plan to dispatch.
 
-1. Create local secrets and fill in the blanks:
+Never put real credentials in this README, screenshots, workflow JSON, source code, Telegram messages, or Git history.
 
-   ```bash
-   python3 scripts/bootstrap.py
-   $EDITOR .env
-   ```
+## Installation
 
-   The script refuses to overwrite an existing `.env`. Set every `NVIDIA_API_KEY_*`, `TELEGRAM_ALLOWED_CHAT_IDS`, `TELEGRAM_BOT_TOKEN`, and `SECURITY_CONTACT`. `TELEGRAM_POLL_SECRET` is generated automatically. Do not commit `.env`.
+### 1. Create local secrets
 
-2. Build and start:
+From the project root:
 
-   ```bash
-   docker compose build
-   docker compose up -d
-   docker compose ps
-   ```
+```bash
+python3 scripts/bootstrap.py
+$EDITOR .env
+```
 
-   n8n listens on `0.0.0.0:5678`. Open `http://HOST_LAN_IP:5678` on a trusted LAN and create the n8n owner account on first login. Do not port-forward this HTTP interface to the Internet.
+The bootstrap script refuses to overwrite an existing `.env`. Set every required `NVIDIA_API_KEY_*`, `TELEGRAM_ALLOWED_CHAT_IDS`, `TELEGRAM_BOT_TOKEN`, and `SECURITY_CONTACT` value. `TELEGRAM_POLL_SECRET` is generated automatically.
 
-3. Create the n8n credentials below, then import all four files in `n8n/workflows/`. The exports intentionally contain `SET_IN_N8N` credential placeholders: reselect the named credential on each credential-bearing node after import.
+Keep `.env` private and uncommitted. See `.env.example` for supported variables.
 
-### n8n credentials
+### 2. Optional: allow an owned lab
 
-| Credential name | Type | Value |
+Set `LAB_TARGET_HOSTS` to a comma-separated list of exact hostnames for lab instances you own:
+
+```dotenv
+LAB_TARGET_HOSTS=lab.example.com
+```
+
+Do not use wildcards. Each hostname authorizes only that host on its default HTTP(S) ports.
+
+For an existing database created before lab support, apply the migration once:
+
+```bash
+docker compose exec -T postgres psql -U bounty -d bounty \
+  < db/migrations/002_lab_platform.sql
+```
+
+New databases already include the `lab` platform in `db/init.sql`.
+
+### 3. Build and start the stack
+
+```bash
+docker compose build
+docker compose up -d
+docker compose ps
+```
+
+n8n listens on `0.0.0.0:5678`. On a trusted LAN, open:
+
+```text
+http://HOST_LAN_IP:5678
+```
+
+Create the n8n owner account on first login. Do not expose this HTTP interface directly to the Internet.
+
+### 4. Create n8n credentials
+
+Create these credentials in n8n, then assign them to the matching nodes after importing the workflows.
+
+| Credential | Type | Purpose |
 |---|---|---|
-| `Telegram Bot` | Telegram API | Bot token from BotFather |
-| `Telegram Poll Webhook` | HTTP Header Auth | Header name `X-Telegram-Poll-Key`; value is `TELEGRAM_POLL_SECRET` from `.env` |
-| `HackerOne Platform API` | HTTP Custom Auth | See HackerOne JSON below |
-| `Bugcrowd Platform API` | HTTP Custom Auth | See Bugcrowd JSON below |
-| `Intigriti Platform API` | HTTP Custom Auth | See Intigriti JSON below |
-| `Test Account Vault` | HTTP Custom Auth | See account JSON below |
+| `Telegram Bot` | Telegram API | Sends scope summaries, validation results, report drafts, and receipts |
+| `Telegram Poll Webhook` | HTTP Header Auth | Authenticates the internal poller webhook using header `X-Telegram-Poll-Key` |
+| `HackerOne Platform API` | HTTP Custom Auth | HackerOne structured-scope intake and approved submissions |
+| `Bugcrowd Platform API` | HTTP Custom Auth | Bugcrowd brief intake and configured submissions |
+| `Intigriti Platform API` | HTTP Custom Auth | Intigriti program intake and configured submissions |
+| `Test Account Vault` | HTTP Custom Auth | Supplies exactly two test accounts at dispatch |
 
 HackerOne uses HTTP Basic with `API_USERNAME:API_TOKEN` encoded in Base64:
 
@@ -88,109 +134,140 @@ Intigriti uses its external researcher API token:
 {"headers":{"X-Platform-Authorization":"Bearer INTIGRITI_TOKEN"}}
 ```
 
-For a **public** Bugcrowd brief that needs no authorization, use:
+For a public Bugcrowd brief that needs no authorization:
 
 ```json
 {"headers":{"X-Platform-Authorization":"none"}}
 ```
 
-If your Bugcrowd account has an Authorization-based API credential, replace `none` with its complete header value. Private briefs that require browser SSO/session cookies are not supported by this MVP's intake adapter.
+If Bugcrowd requires an API credential, replace `none` with the complete header value. Private briefs requiring browser SSO or session cookies are not supported by this intake adapter.
 
-Generate the two-account vault value interactively (nothing is taken from shell arguments or saved by the script):
+Generate the two-account vault value locally and interactively:
 
 ```bash
 python3 scripts/encode_accounts.py
 ```
 
-Paste its output into this n8n Custom Auth JSON:
+Paste the generated value into this n8n Custom Auth JSON:
 
 ```json
 {"headers":{"X-Test-Accounts":"BASE64URL_OUTPUT_FROM_SCRIPT"}}
 ```
 
-Do not send this value or either password to Telegram. Workflow A deliberately asks you to place accounts in the vault rather than accepting passwords through Telegram execution data.
+Do not send the encoded value or either password to Telegram or paste them into project files.
 
-4. Activate the workflows in this order so downstream webhooks exist before intake:
+### 5. Import and activate workflows
 
-   - `Bug Bounty D — Reporting and Human Approval`
-   - `Bug Bounty C — Collection and Validation Gate`
-   - `Bug Bounty B — Dispatch`
-   - `Bug Bounty A — Intake`
+Import all four files from `n8n/workflows/`. The exports intentionally use `SET_IN_N8N` for credentials that must be selected in your n8n instance. Review every credential-bearing node.
 
-   The `telegram-poller` service handles Bot API `getUpdates` with a persistent offset and forwards updates to Workflow A through a header-authenticated internal webhook. No public callback URL is required. Workflow A routes dispatch and approval to the other workflows through internal n8n webhooks.
+Activate them in this order so downstream webhooks exist before intake:
 
-## Owned lab targets
+1. **Bug Bounty D — Reporting and Human Approval**
+2. **Bug Bounty C — Collection and Validation Gate**
+3. **Bug Bounty B — Dispatch**
+4. **Bug Bounty A — Intake**
 
-Set `LAB_TARGET_HOSTS` to a comma-separated list of exact hostnames for lab instances you own, then recreate `n8n` and `mcp-gateway`. Do not use wildcards: each hostname authorizes only that host on its default HTTP(S) ports. Apply `db/migrations/002_lab_platform.sql` to an existing database before using the `lab` platform.
+The `telegram-poller` service performs Bot API `getUpdates` with a persistent offset and forwards updates to Workflow A through an authenticated internal webhook. No public callback URL or HTTPS tunnel is required.
 
-Use `/target https://LAB_HOST/path` as usual. Lab intake does not call a bounty-platform API, the two-account vault is still required, and report approval produces a completion receipt only—external submission is always disabled for lab runs.
+## Run a target
 
-## Add and run a target
+### 1. Verify the program rules
 
-1. Verify the current program policy, scope, automation restrictions, and permitted request rate.
-2. In the allowlisted Telegram chat, send `/help` to verify connectivity, then:
+Review the current program policy, authoritative scope, automation restrictions, and permitted request rate. Sending `/dispatch` is your confirmation that this review is complete and automation is allowed.
 
-   ```text
-   /target https://hackerone.com/PROGRAM_HANDLE
-   ```
+### 2. Check Telegram connectivity
 
-   Bugcrowd engagement URLs and Intigriti researcher program URLs are also accepted.
-3. Review `runtime/scope/RUN_ID.json` on the host and the returned asset count. Remove nothing from this file to expand authority: create a fresh run after updating scope at the platform instead.
-4. Put the program's two test accounts in `Test Account Vault`.
-5. Confirm that automation is permitted and start:
+In the allowlisted chat:
 
-   ```text
-   /dispatch RUN_ID
-   ```
+```text
+/help
+```
 
-   The planner runs first; recon, web-app, and browser specialists then execute sequentially to avoid upstream model-provider contention. The lateral agent reviews collected evidence, and every candidate is independently validated.
-6. Review each Telegram draft. `Approve` submits only validated drafts; `Reject` stops the run and records rejection feedback in the audit log. Long Telegram messages are truncated, but the complete reporter response is preserved in the n8n execution and Postgres `findings.report` JSON.
+The bot should return the available commands.
+
+### 3. Start intake
+
+Examples use placeholders only:
+
+```text
+/target https://hackerone.com/PROGRAM_HANDLE
+```
+
+Bugcrowd engagement URLs and Intigriti researcher program URLs are also accepted. For an allowlisted lab:
+
+```text
+/target https://lab.example.com/login.php
+```
+
+Intake returns a `RUN_ID` and scope count. Review `runtime/scope/RUN_ID.json` on the host and the program's automation policy. Do not edit scope data to expand authority; create a fresh run after changing scope at the source.
+
+### 4. Dispatch testing
+
+Store exactly two researcher-owned test accounts in `Test Account Vault`, then:
+
+```text
+/dispatch RUN_ID
+```
+
+The planner runs first. Recon, web-app, and browser specialists execute sequentially to reduce model-provider contention. The lateral agent reviews collected evidence, and every candidate is independently validated.
+
+### 5. Review reports and approval
+
+- Validated findings are formatted into Telegram drafts with **Approve** and **Reject** buttons.
+- **Approve** permits only validated drafts to proceed. External submission is still disabled for lab runs.
+- **Reject** stops the run and records rejection feedback in the audit log.
+- Duplicate approval attempts are rejected to prevent duplicate submissions.
+- Long Telegram messages are truncated; complete reports remain in the n8n execution and Postgres `findings.report` JSON.
 
 If a credential grant expires during intake, planning, or validation, send `/dispatch RUN_ID` again to renew it. A gateway restart during active specialist execution requires a fresh run.
 
-## Platform API behavior
+## Platform behavior
 
 | Platform | Scope intake | Submission after approval |
 |---|---|---|
-| HackerOne | Hacker structured-scope API with pagination | Creates a **report intent** through `/v1/hackers/report_intents`; complete any platform-required fields in the UI |
-| Bugcrowd | Public React brief or older `target_groups` format | Requires `BUGCROWD_SUBMISSION_URL` for an API enabled on your account; there is no assumed universal researcher submission endpoint |
-| Intigriti | External researcher v1 program/domain API | Uses the configured `INTIGRITI_SUBMISSION_URL`, or the default external researcher submissions path; verify your account's current API schema before enabling |
+| HackerOne | Structured-scope API with pagination | Creates a report intent through `/v1/hackers/report_intents`; complete any platform-required fields in the UI |
+| Bugcrowd | Public React brief or older `target_groups` format | Requires `BUGCROWD_SUBMISSION_URL` for an API enabled on your account; no universal researcher endpoint is assumed |
+| Intigriti | External researcher v1 program/domain API | Uses `INTIGRITI_SUBMISSION_URL` or the default external researcher submissions path; verify your account's current API schema |
+| Owned lab | Exact-host scope derived from `LAB_TARGET_HOSTS` | **Disabled.** Approval produces a completion receipt only |
 
-Taxonomy values are not invented. The reporter emits known weakness/VRT identifiers when confident and otherwise leaves them `null` for manual selection. Test all submission mappings in a platform-approved sandbox before using them on a live report.
+Taxonomy values are not invented. The reporter emits known weakness/VRT identifiers when confident and otherwise leaves them `null` for manual selection. Test submission mappings in a platform-approved sandbox before using them on a live report.
 
-## Operations and troubleshooting
+## Verification and operations
 
 ```bash
-# Static checks
+# Unit and workflow tests
 .venv/bin/python -m unittest discover -s tests -v
+
+# Syntax and Compose checks
 python3 -m compileall -q agents gateway nim_proxy scripts tests
 docker compose config --quiet
 
-# Logs (credentials are intentionally excluded from application request logs)
+# Service status
+docker compose ps
+
+# Logs (request bodies and credentials are intentionally excluded)
 docker compose logs -f mcp-gateway
 docker compose logs -f n8n
 
-# Inspect run/finding state
+# Inspect run and finding state
 docker compose exec postgres psql -U bounty -d bounty \
   -c "SELECT id,status,platform FROM runs ORDER BY created_at DESC LIMIT 10;"
 docker compose exec postgres psql -U bounty -d bounty \
   -c "SELECT id,status,confidence,title FROM findings ORDER BY created_at;"
-
-# Inspect evidence inside the gateway
-docker compose exec mcp-gateway ls -R /evidence
 ```
 
-Recon binaries (`subfinder`, `amass`, `httpx`, and `bbscope`) are installed in the gateway. `bbscope` is available for operator-assisted cross-checks; the run's read-only scope file remains authoritative. Built-in Hermes terminal, file, web, browser, memory, delegation, cron, and skills toolsets are disabled so they cannot bypass the scoped MCP tools.
+Recon binaries (`subfinder`, `amass`, `httpx`, and `bbscope`) are installed in the gateway. The run's read-only scope file remains authoritative.
 
-For production hardening, pin the Hermes image and Go recon tools to reviewed digests/versions (the initial Dockerfiles use upstream latest tags), back up Postgres/evidence, and place an egress L7 allowlist in front of Playwright. Browser service workers and page-created WebSocket/WebTransport/EventSource channels are disabled, but an egress allowlist provides a stronger independent layer.
+For production hardening, pin the Hermes image and Go recon tools to reviewed digests/versions, back up Postgres and evidence, and add an independent egress allowlist in front of Playwright.
 
-## Layout
+## Project layout
 
-- `docker-compose.yml` — Postgres, n8n, gateway, NIM proxy, and seven isolated agents
-- `agents/prompts/` — one system prompt per role, including Planner
+- `docker-compose.yml` — Postgres, n8n, gateway, NIM proxy, Telegram poller, and seven isolated agents
 - `agents/adapter.py` — authenticated headless Hermes HTTP adapter
-- `telegram_poller/` — token-isolated Telegram polling and update forwarding
-- `gateway/` — MCP tools, scope enforcement, mail.tm inboxes, platform adapters, persistence, validation and approval gates
+- `agents/prompts/` — one role prompt per agent
+- `telegram_poller/` — token-isolated Telegram polling and forwarding
+- `gateway/` — MCP tools, scope enforcement, temporary email, persistence, validation, and approval gates
 - `n8n/workflows/` — A intake, B dispatch, C validation, D reporting/approval exports
-- `db/init.sql` — findings, evidence, run state, and audit schema
-- `tests/` — scope, gate, adapter, and workflow structural tests
+- `db/` — schema and database migrations
+- `docs/bounty-bastion-thumbnail.svg` — scalable project thumbnail
+- `tests/` — scope, adapter, gate, result, and workflow tests

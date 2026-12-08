@@ -65,7 +65,7 @@
       ],
       "credentials": {
         "httpCustomAuth": {
-          "id": "SET_IN_N8N",
+          "id": "TestAccountVault01",
           "name": "Test Account Vault"
         }
       }
@@ -115,7 +115,7 @@
           ]
         },
         "options": {
-          "timeout": 1900000
+          "timeout": 3600000
         }
       },
       "id": "b-plan",
@@ -141,11 +141,11 @@
           ]
         },
         "options": {
-          "timeout": 1900000
+          "timeout": 3600000
         }
       },
       "id": "b-dispatch",
-      "name": "Run Specialists in Parallel + Lateral Review",
+      "name": "Run Specialists Sequentially + Lateral Review",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
@@ -253,14 +253,14 @@
       "main": [
         [
           {
-            "node": "Run Specialists in Parallel + Lateral Review",
+            "node": "Run Specialists Sequentially + Lateral Review",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Run Specialists in Parallel + Lateral Review": {
+    "Run Specialists Sequentially + Lateral Review": {
       "main": [
         [
           {

@@ -48,7 +48,7 @@
     {
       "parameters": {
         "mode": "runOnceForAllItems",
-        "jsCode": "const data = $input.first().json;\nreturn data.reports.map((report, index) => {\n  const heading = `VALIDATED DRAFT ${index + 1}/${data.reports.length}\nRun: ${data.run_id}\nSeverity: ${report.severity}\nAsset: ${report.asset}\nWeakness: ${report.weakness || 'select manually'}\nVRT: ${report.vrt || 'select manually'}\n\n`;\n  const full = heading + report.submission.title + '\n\n' + report.submission.description;\n  const text = full.length > 3900 ? full.slice(0, 3800) + '\n\n[Truncated; full draft is in this n8n execution.]' : full;\n  return {json: {run_id: data.run_id, chat_id: data.chat_id, challenge: data.approval_challenge, text, approve_data: `a:${data.run_id}:${data.approval_challenge}`, reject_data: `r:${data.run_id}:${data.approval_challenge}`}};\n});"
+        "jsCode": "const data = $input.first().json;\nreturn data.reports.map((report, index) => {\n  const heading = `VALIDATED DRAFT ${index + 1}/${data.reports.length}\nRun: ${data.run_id}\nSeverity: ${report.severity}\nAsset: ${report.asset}\nWeakness: ${report.weakness || 'select manually'}\nVRT: ${report.vrt || 'select manually'}\n\n`;\n  const full = heading + report.submission.title + '\\n\\n' + report.submission.description;\n  const text = full.length > 3900 ? full.slice(0, 3800) + '\\n\\n[Truncated; full draft is in this n8n execution.]' : full;\n  return {json: {run_id: data.run_id, chat_id: data.chat_id, challenge: data.approval_challenge, text, approve_data: `a:${data.run_id}:${data.approval_challenge}`, reject_data: `r:${data.run_id}:${data.approval_challenge}`}};\n});"
       },
       "id": "d-format",
       "name": "Format Telegram Drafts",
@@ -387,11 +387,11 @@
         "resource": "message",
         "operation": "sendMessage",
         "chatId": "={{ $json.chat_id }}",
-        "text": "=Run {{$json.run_id}} was rejected. Nothing was submitted; the rejection was logged for the next run.",
+        "text": "={{ $json.platform === 'lab' && $json.decision === 'approve' ? 'Lab run ' + $json.run_id + ' completed with human approval. External submission is disabled.' : 'Run ' + $json.run_id + ' was rejected. Nothing was submitted; the rejection was logged for the next run.' }}",
         "additionalFields": {}
       },
       "id": "d-rejected-notice",
-      "name": "Send Rejection Receipt",
+      "name": "Send Run Completion Receipt",
       "type": "n8n-nodes-base.telegram",
       "typeVersion": 1.2,
       "position": [
@@ -404,6 +404,37 @@
           "name": "Telegram account"
         }
       }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "d-is-lab",
+              "leftValue": "={{ $json.platform }}",
+              "rightValue": "lab",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "d-if-lab",
+      "name": "Authorized Lab Run?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        340,
+        700
+      ]
     }
   ],
   "connections": {
@@ -484,7 +515,7 @@
         ],
         [
           {
-            "node": "Send Rejection Receipt",
+            "node": "Send Run Completion Receipt",
             "type": "main",
             "index": 0
           }
@@ -514,6 +545,24 @@
         [
           {
             "node": "Submit Approved Bugcrowd Reports",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Authorized Lab Run?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Authorized Lab Run?": {
+      "main": [
+        [
+          {
+            "node": "Send Run Completion Receipt",
             "type": "main",
             "index": 0
           }

@@ -1,6 +1,6 @@
 # Scoped Multi-Agent Bug Bounty Automation
 
-Self-hosted MVP that turns an authorized HackerOne, Bugcrowd, or Intigriti program URL into scoped recon/testing, independently validated findings, platform-oriented draft reports, and a Telegram approval gate.
+Self-hosted MVP that turns an authorized HackerOne, Bugcrowd, or Intigriti program URL—or an explicitly allowlisted, user-owned lab URL—into scoped recon/testing, independently validated findings, platform-oriented draft reports, and a Telegram approval gate.
 
 **Use it only on programs whose current policy explicitly permits your automated testing.** Sending `/dispatch` is the operator's explicit confirmation that the policy was reviewed. The default outbound limit is one request/second per agent role and host.
 
@@ -8,7 +8,7 @@ Self-hosted MVP that turns an authorized HackerOne, Bugcrowd, or Intigriti progr
 
 ```text
 Telegram <──> telegram-poller ──> n8n A: intake + single Telegram ingress
-                ├──────────────> n8n B: planner + parallel specialist dispatch
+                ├──────────────> n8n B: planner + sequential specialist dispatch
                 │                    └───────> n8n C: independent validation
                 │                                  └─> n8n D: report + approval
                 └──────────────> n8n D: approve/reject callback
@@ -119,6 +119,12 @@ Do not send this value or either password to Telegram. Workflow A deliberately a
 
    The `telegram-poller` service handles Bot API `getUpdates` with a persistent offset and forwards updates to Workflow A through a header-authenticated internal webhook. No public callback URL is required. Workflow A routes dispatch and approval to the other workflows through internal n8n webhooks.
 
+## Owned lab targets
+
+Set `LAB_TARGET_HOSTS` to a comma-separated list of exact hostnames for lab instances you own, then recreate `n8n` and `mcp-gateway`. Do not use wildcards: each hostname authorizes only that host on its default HTTP(S) ports. Apply `db/migrations/002_lab_platform.sql` to an existing database before using the `lab` platform.
+
+Use `/target https://LAB_HOST/path` as usual. Lab intake does not call a bounty-platform API, the two-account vault is still required, and report approval produces a completion receipt only—external submission is always disabled for lab runs.
+
 ## Add and run a target
 
 1. Verify the current program policy, scope, automation restrictions, and permitted request rate.
@@ -137,7 +143,7 @@ Do not send this value or either password to Telegram. Workflow A deliberately a
    /dispatch RUN_ID
    ```
 
-   The planner runs first; recon, web-app, and browser specialists then execute concurrently. The lateral agent reviews collected evidence, and every candidate is independently validated.
+   The planner runs first; recon, web-app, and browser specialists then execute sequentially to avoid upstream model-provider contention. The lateral agent reviews collected evidence, and every candidate is independently validated.
 6. Review each Telegram draft. `Approve` submits only validated drafts; `Reject` stops the run and records rejection feedback in the audit log. Long Telegram messages are truncated, but the complete reporter response is preserved in the n8n execution and Postgres `findings.report` JSON.
 
 If a credential grant expires during intake, planning, or validation, send `/dispatch RUN_ID` again to renew it. A gateway restart during active specialist execution requires a fresh run.
@@ -156,7 +162,7 @@ Taxonomy values are not invented. The reporter emits known weakness/VRT identifi
 
 ```bash
 # Static checks
-python3 -m unittest discover -s tests -v
+.venv/bin/python -m unittest discover -s tests -v
 python3 -m compileall -q agents gateway nim_proxy scripts tests
 docker compose config --quiet
 

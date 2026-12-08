@@ -43,7 +43,7 @@
     {
       "parameters": {
         "mode": "runOnceForAllItems",
-        "jsCode": "const results = [];\nconst allowed = ($env.TELEGRAM_ALLOWED_CHAT_IDS || '').split(',').map(v => v.trim()).filter(Boolean);\nfor (const item of $input.all()) {\n  const update = item.json;\n  const chatId = String(update.message?.chat?.id ?? update.callback_query?.message?.chat?.id ?? '');\n  if (!allowed.includes(chatId)) continue;\n  const text = update.message?.text || '';\n  const target = text.match(/^\\/target\\s+(https:\\/\\/\\S+)\\s*$/);\n  if (target) {\n    const host = target[1].slice(8).split('/')[0].toLowerCase();\n    const platform = host.endsWith('hackerone.com') ? 'hackerone' : host.endsWith('bugcrowd.com') ? 'bugcrowd' : 'intigriti';\n    results.push({json: {route: 'target', program_url: target[1], chat_id: chatId, platform}});\n    continue;\n  }\n  const dispatch = text.match(/^\\/dispatch\\s+([0-9a-f-]{36})\\s*$/);\n  if (dispatch) {\n    results.push({json: {route: 'dispatch', run_id: dispatch[1], chat_id: chatId}});\n    continue;\n  }\n  const decision = String(update.callback_query?.data || '').match(/^([ar]):([0-9a-f-]{36}):([0-9a-f]{16})$/);\n  if (decision) {\n    results.push({json: {route: 'decision', decision: decision[1] === 'a' ? 'approve' : 'reject', run_id: decision[2], challenge: decision[3], chat_id: chatId, feedback: decision[1] === 'a' ? '' : 'Rejected by the allowlisted Telegram user.'}});\n    continue;\n  }\n  if (text) results.push({json: {route: 'help', chat_id: chatId}});\n}\nreturn results;"
+        "jsCode": "const results = [];\nconst allowed = ($env.TELEGRAM_ALLOWED_CHAT_IDS || '').split(',').map(v => v.trim()).filter(Boolean);\nconst labHosts = ($env.LAB_TARGET_HOSTS || '').split(',').map(v => v.trim().toLowerCase()).filter(Boolean);\nfor (const item of $input.all()) {\n  const update = item.json;\n  const chatId = String(update.message?.chat?.id ?? update.callback_query?.message?.chat?.id ?? '');\n  if (!allowed.includes(chatId)) continue;\n  const text = update.message?.text || '';\n  const target = text.match(/^\\/target\\s+(https:\\/\\/\\S+)\\s*$/);\n  if (target) {\n    const host = target[1].slice(8).split('/')[0].toLowerCase();\n    const platform = host.endsWith('hackerone.com') ? 'hackerone' : host.endsWith('bugcrowd.com') ? 'bugcrowd' : labHosts.includes(host) ? 'lab' : 'intigriti';\n    results.push({json: {route: 'target', program_url: target[1], chat_id: chatId, platform}});\n    continue;\n  }\n  const dispatch = text.match(/^\\/dispatch\\s+([0-9a-f-]{36})\\s*$/);\n  if (dispatch) {\n    results.push({json: {route: 'dispatch', run_id: dispatch[1], chat_id: chatId}});\n    continue;\n  }\n  const decision = String(update.callback_query?.data || '').match(/^([ar]):([0-9a-f-]{36}):([0-9a-f]{16})$/);\n  if (decision) {\n    results.push({json: {route: 'decision', decision: decision[1] === 'a' ? 'approve' : 'reject', run_id: decision[2], challenge: decision[3], chat_id: chatId, feedback: decision[1] === 'a' ? '' : 'Rejected by the allowlisted Telegram user.'}});\n    continue;\n  }\n  if (text) results.push({json: {route: 'help', chat_id: chatId}});\n}\nreturn results;"
       },
       "id": "a-parse",
       "name": "Route Telegram Update",
@@ -244,6 +244,7 @@
       "name": "Fetch HackerOne Scope",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
+      "onError": "continueRegularOutput",
       "position": [
         60,
         -220
@@ -278,17 +279,18 @@
         }
       },
       "id": "a-create-bc",
-      "name": "Fetch Bugcrowd Scope",
+      "name": "Fetch Bugcrowd or Lab Scope",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
+      "onError": "continueRegularOutput",
       "position": [
         60,
         60
       ],
       "credentials": {
         "httpCustomAuth": {
-          "id": "SET_IN_N8N",
-          "name": "Bugcrowd Platform API"
+          "id": "BugcrowdPublicScope01",
+          "name": "Bugcrowd Public Scope"
         }
       }
     },
@@ -318,6 +320,7 @@
       "name": "Fetch Intigriti Scope",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
+      "onError": "continueRegularOutput",
       "position": [
         60,
         340
@@ -387,8 +390,8 @@
       "parameters": {
         "resource": "message",
         "operation": "sendMessage",
-        "chatId": "={{ $json.chat_id }}",
-        "text": "=Scope fetched for run `{{$json.run_id}}` ({{$json.scope_count}} in-scope web assets).\n\nReview `runtime/scope/{{$json.run_id}}.json` and the program's automation policy. Store exactly two test accounts in the n8n credential **Test Account Vault**. Then send `/dispatch {{$json.run_id}}` to explicitly confirm automation is allowed.",
+        "chatId": "={{ $('Route Telegram Update').item.json.chat_id }}",
+        "text": "={{ $json.run_id ? 'Scope fetched for run `' + $json.run_id + '` (' + $json.scope_count + ' in-scope web assets). Review `runtime/scope/' + $json.run_id + '.json` and the program automation policy. Store exactly two test accounts in the n8n credential **Test Account Vault**. Then send `/dispatch ' + $json.run_id + '` to explicitly confirm automation is allowed.' : 'Scope intake failed. Configure the platform API credential in n8n and try again. No target testing was started.' }}",
         "additionalFields": {
           "parse_mode": "Markdown"
         }
@@ -407,6 +410,37 @@
           "name": "Telegram account"
         }
       }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "a-is-lab",
+              "leftValue": "={{ $json.platform }}",
+              "rightValue": "lab",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "a-if-lab",
+      "name": "Authorized Lab Host?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        -180,
+        400
+      ]
     }
   ],
   "connections": {
@@ -519,7 +553,25 @@
       "main": [
         [
           {
-            "node": "Fetch Bugcrowd Scope",
+            "node": "Fetch Bugcrowd or Lab Scope",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Authorized Lab Host?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Authorized Lab Host?": {
+      "main": [
+        [
+          {
+            "node": "Fetch Bugcrowd or Lab Scope",
             "type": "main",
             "index": 0
           }
@@ -544,7 +596,7 @@
         ]
       ]
     },
-    "Fetch Bugcrowd Scope": {
+    "Fetch Bugcrowd or Lab Scope": {
       "main": [
         [
           {

@@ -1,7 +1,7 @@
 CREATE TABLE IF NOT EXISTS runs (
     id TEXT PRIMARY KEY,
     program_url TEXT NOT NULL,
-    platform TEXT NOT NULL CHECK (platform IN ('hackerone', 'bugcrowd', 'intigriti')),
+    platform TEXT NOT NULL CHECK (platform IN ('hackerone', 'bugcrowd', 'intigriti', 'lab')),
     handle TEXT NOT NULL,
     scope_path TEXT NOT NULL,
     chat_id TEXT NOT NULL,

@@ -23,7 +23,10 @@ def parse_program_url(url: str) -> dict:
     path = parts.path.strip("/")
     if parts.scheme != "https" or parts.username or parts.password or parts.query or parts.fragment:
         raise PlatformError("program URL must be a clean HTTPS URL")
-    if host in ("hackerone.com", "www.hackerone.com") and path:
+    lab_hosts = {value.strip().lower() for value in os.environ.get("LAB_TARGET_HOSTS", "").split(",") if value.strip()}
+    if host in lab_hosts:
+        platform, handle = "lab", host
+    elif host in ("hackerone.com", "www.hackerone.com") and path:
         platform, handle = "hackerone", path.split("/")[0]
     elif host in ("bugcrowd.com", "www.bugcrowd.com") and path:
         platform, handle = "bugcrowd", path
@@ -179,7 +182,9 @@ async def _intigriti(handle: str, authorization: str | None) -> tuple[str, list[
 
 async def fetch_scope(program_url: str, authorization: str | None) -> tuple[dict, list[dict]]:
     parsed = parse_program_url(program_url)
-    if parsed["platform"] == "hackerone":
+    if parsed["platform"] == "lab":
+        rules = [_rule(parsed["handle"], True, "domain", "User-authorized lab; exact host only; external submission disabled")]
+    elif parsed["platform"] == "hackerone":
         rules = await _hackerone(parsed["handle"], authorization)
     elif parsed["platform"] == "bugcrowd":
         rules = await _bugcrowd(program_url, authorization)
@@ -218,6 +223,8 @@ def _submission_body(run: dict, report: dict) -> dict:
 
 
 async def submit_report(run: dict, report: dict, authorization: str | None) -> str:
+    if run["platform"] == "lab":
+        raise PlatformError("lab runs do not support external submission")
     if not authorization or authorization.lower() == "none":
         raise PlatformError("platform submission credential is missing")
     url = _submission_url(run)

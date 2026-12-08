@@ -44,6 +44,16 @@ class WorkflowTests(unittest.TestCase):
         intake = next(workflow for workflow in workflows if workflow["id"] == "PollAIntake00002")
         self.assertIn("Send Telegram Help", {node["name"] for node in intake["nodes"]})
         self.assertIn("Help Command?", intake["connections"])
+        confirmation = next(node for node in intake["nodes"] if node["id"] == "a-confirm")
+        self.assertEqual(confirmation["parameters"]["chatId"], "={{ $('Route Telegram Update').item.json.chat_id }}")
+        self.assertIn("Scope intake failed", confirmation["parameters"]["text"])
+        for node_id in ("a-create-h1", "a-create-bc", "a-create-it"):
+            node = next(node for node in intake["nodes"] if node["id"] == node_id)
+            self.assertEqual(node["onError"], "continueRegularOutput")
+        self.assertIn("Authorized Lab Host?", intake["connections"])
+        reporting = next(workflow for workflow in workflows if workflow["id"] == "D20t8XVeugchzsNO")
+        self.assertIn("Authorized Lab Run?", reporting["connections"])
+        self.assertIn("Send Run Completion Receipt", {node["name"] for node in reporting["nodes"]})
 
     def test_telegram_callback_fits_limit(self):
         callback = f"a:{'0' * 8}-0000-0000-0000-{'0' * 12}:0123456789abcdef"

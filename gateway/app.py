@@ -88,12 +88,19 @@ def write_scope(run_id: str, parsed: dict, rules: list[dict]) -> str:
 async def invoke_agent(role: str, task: str, run_id: str, input_data: dict) -> dict:
     payload = {"task": task, "run_id": run_id, "input": input_data}
     try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(1900, connect=10)) as client:
-            response = await client.post(
-                f"http://{role}-agent:8000/run",
-                json=payload,
-                headers={"Authorization": f"Bearer {DISPATCH_TOKEN}"},
-            )
+        async with httpx.AsyncClient(timeout=httpx.Timeout(3700, connect=10)) as client:
+            for attempt in range(6):
+                try:
+                    response = await client.post(
+                        f"http://{role}-agent:8000/run",
+                        json=payload,
+                        headers={"Authorization": f"Bearer {DISPATCH_TOKEN}"},
+                    )
+                    break
+                except httpx.ConnectError:
+                    if attempt == 5:
+                        raise
+                    await asyncio.sleep(5)
         result = response.json()
     except (httpx.HTTPError, json.JSONDecodeError) as exc:
         raise RuntimeError(f"{role} agent is unavailable") from exc
@@ -131,6 +138,10 @@ def validate_result(run: dict, result: dict) -> tuple[list[dict], list[dict]]:
     scope = Scope.load(run["scope_path"])
     clean_assets = []
     for asset in assets:
+        if isinstance(asset, str):
+            asset = {"type": "url", "value": asset}
+        if not isinstance(asset, dict):
+            raise ValueError("invalid asset entry")
         value = str(asset.get("value", ""))
         scope.check_asset(value)
         clean_assets.append({
@@ -219,6 +230,9 @@ async def plan(run_id: str):
     run = run_or_404(run_id)
     if run["status"] != "ready" or not run.get("automation_confirmed") or not tools.has_credential_grant(run_id):
         raise HTTPException(409, "run needs policy confirmation and two unexpired account grants")
+    if run["workstreams"]:
+        db.update_run(run_id, status="planned")
+        return {"run_id": run_id, "workstreams": run["workstreams"]}
     document = scope_json(run)
     result = await invoke_agent("planner", "plan", run_id, {"scope": document})
     workstreams = result.get("workstreams")
@@ -250,14 +264,22 @@ async def dispatch(run_id: str):
         })
         return role, result
 
-    results = await asyncio.gather(*(execute(role) for role in ("recon", "webapp", "browser")), return_exceptions=True)
+    # Concurrent Hermes sessions exhaust the upstream provider and can lose final results.
+    results = []
+    for role in ("recon", "webapp", "browser"):
+        try:
+            results.append(await execute(role))
+        except Exception as exc:
+            results.append(exc)
     failures = {}
     for role, result in zip(("recon", "webapp", "browser"), results):
         if isinstance(result, Exception):
             failures[role] = str(result)[-500:]
     if failures:
-        db.update_run(run_id, status="test_failed")
-        raise HTTPException(502, {"message": "specialist execution failed", "failures": failures})
+        db.record_event(run_id, "specialist_failed", failures)
+        if len(failures) == 3:
+            db.update_run(run_id, status="test_failed")
+            raise HTTPException(502, {"message": "all specialists failed", "failures": failures})
     findings = db.list_findings(run_id)
     lateral_error = None
     if findings:
@@ -272,7 +294,7 @@ async def dispatch(run_id: str):
             lateral_error = str(exc)[-500:]
     else:
         db.update_run(run_id, status="no_findings")
-    return {"run_id": run_id, "status": db.get_run(run_id)["status"], "findings": len(db.list_findings(run_id)), "assets": db.count_assets(run_id), "lateral_error": lateral_error}
+    return {"run_id": run_id, "status": db.get_run(run_id)["status"], "findings": len(db.list_findings(run_id)), "assets": db.count_assets(run_id), "lateral_error": lateral_error, "specialist_errors": failures or None}
 
 
 @app.get("/control/runs/{run_id}/findings", dependencies=[Depends(admin)])
@@ -297,7 +319,7 @@ async def validate(run_id: str, finding_id: str):
     })
     confidence, reproduced = result.get("confidence"), result.get("reproduced")
     if isinstance(confidence, bool) or not isinstance(confidence, (int, float)) or not isinstance(reproduced, bool):
-        raise ValueError("validator returned invalid confidence/reproduced values")
+        raise ValueError(f"validator returned invalid confidence/reproduced values: confidence={confidence!r}, reproduced={reproduced!r}")
     status = validation_status(float(confidence), reproduced, THRESHOLD)
     evidence = result.get("evidence", [])
     if not isinstance(evidence, list) or not all(isinstance(v, str) for v in evidence):
@@ -313,6 +335,12 @@ async def validate(run_id: str, finding_id: str):
 @app.post("/control/runs/{run_id}/report", dependencies=[Depends(admin)])
 async def report(run_id: str):
     run = run_or_404(run_id)
+    if run["status"] == "awaiting_approval":
+        return {
+            "run_id": run_id, "chat_id": run["chat_id"], "platform": run["platform"],
+            "approval_challenge": run["approval_challenge"],
+            "reports": [finding["report"] for finding in db.list_findings(run_id, "validated")],
+        }
     if run["status"] not in ("validating", "validation_complete"):
         raise HTTPException(409, "run is not ready for reporting")
     if db.list_findings(run_id, "pending"):
@@ -326,8 +354,10 @@ async def report(run_id: str):
     } for f in validated]
     result = await invoke_agent("reporter", "report", run_id, {"platform": run["platform"], "findings": reporter_input})
     reports = result.get("reports")
-    if not isinstance(reports, list) or {r.get("finding_id") for r in reports} != {f["id"] for f in validated}:
-        raise ValueError("reporter must return exactly one report for every validated finding")
+    expected_ids = {f["id"] for f in validated}
+    returned_ids = {r.get("finding_id") for r in reports if isinstance(r, dict)} if isinstance(reports, list) else set()
+    if not isinstance(reports, list) or returned_ids != expected_ids or len(reports) != len(expected_ids):
+        raise ValueError(f"reporter must return exactly one report for every validated finding: expected {sorted(expected_ids)}, got {sorted(returned_ids)}")
     by_id = {f["id"]: f for f in validated}
     for report_value in reports:
         original = by_id[report_value["finding_id"]]

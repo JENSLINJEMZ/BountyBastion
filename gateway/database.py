@@ -36,6 +36,11 @@ def audit(conn, run_id: str | None, event: str, data: dict | None = None):
     )
 
 
+def record_event(run_id: str, event: str, data: dict | None = None):
+    with connection() as conn:
+        audit(conn, run_id, event, data or {})
+
+
 def create_run(run: dict):
     with connection() as conn:
         conn.execute(

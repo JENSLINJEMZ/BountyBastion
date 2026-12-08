@@ -5,7 +5,7 @@ x-agent-environment: &agent-environment
   NVIDIA_BASE_URL: http://nim-proxy:8080/v1
   AGENT_DISPATCH_TOKEN: ${AGENT_DISPATCH_TOKEN}
   AGENT_TIMEOUT_SECONDS: ${AGENT_TIMEOUT_SECONDS}
-  HERMES_MAX_TURNS: "40"
+  HERMES_MAX_TURNS: "12"
   HOME: /opt/data
   HERMES_HOME: /opt/data
 
@@ -29,10 +29,10 @@ x-agent-common: &agent-common
     mcp-gateway:
       condition: service_started
   healthcheck:
-    test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
-    interval: 30s
-    timeout: 5s
-    retries: 3
+    test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health').read()"]
+    interval: 60s
+    timeout: 15s
+    retries: 5
 
 services:
   postgres:
@@ -73,6 +73,7 @@ services:
       WEBHOOK_URL: ${WEBHOOK_URL}
       GATEWAY_ADMIN_TOKEN: ${GATEWAY_ADMIN_TOKEN}
       TELEGRAM_ALLOWED_CHAT_IDS: ${TELEGRAM_ALLOWED_CHAT_IDS}
+      LAB_TARGET_HOSTS: ${LAB_TARGET_HOSTS:-}
       EXECUTIONS_DATA_PRUNE: "true"
       EXECUTIONS_DATA_MAX_AGE: "168"
     volumes:
@@ -106,6 +107,7 @@ services:
   nim-proxy:
     build: ./nim_proxy
     restart: unless-stopped
+    dns: [1.1.1.1, 8.8.8.8]
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
@@ -138,6 +140,7 @@ services:
       REQUESTS_PER_SECOND: ${REQUESTS_PER_SECOND}
       MAX_ENUM_RESULTS: ${MAX_ENUM_RESULTS}
       SECURITY_CONTACT: ${SECURITY_CONTACT}
+      LAB_TARGET_HOSTS: ${LAB_TARGET_HOSTS:-}
       BUGCROWD_SUBMISSION_URL: ${BUGCROWD_SUBMISSION_URL}
       INTIGRITI_SUBMISSION_URL: ${INTIGRITI_SUBMISSION_URL}
     volumes:
@@ -148,10 +151,10 @@ services:
       postgres:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health').read()"]
+      interval: 60s
+      timeout: 15s
+      retries: 5
     cpus: 2.0
     mem_limit: 3g
     pids_limit: 512

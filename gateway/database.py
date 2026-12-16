@@ -57,6 +57,53 @@ def get_run(run_id: str) -> dict | None:
         return conn.execute("SELECT * FROM runs WHERE id=%s", (run_id,)).fetchone()
 
 
+def create_agent_job(run_id: str, role: str, task: str) -> str:
+    job_id = str(uuid.uuid4())
+    with connection() as conn:
+        conn.execute(
+            """INSERT INTO agent_jobs(id,run_id,role,task,process,status)
+               VALUES (%s,%s,%s,%s,%s,'running')""",
+            (job_id, run_id, role, task, f"{role}-agent:8000/run"),
+        )
+        audit(conn, run_id, "agent_job_started", {"job_id": job_id, "role": role, "task": task})
+    return job_id
+
+
+def finish_agent_job(job_id: str, status: str, error: str | None = None):
+    if status not in ("completed", "failed"):
+        raise ValueError("invalid agent job status")
+    with connection() as conn:
+        row = conn.execute(
+            """UPDATE agent_jobs SET status=%s,error=%s,completed_at=now()
+               WHERE id=%s AND status='running' RETURNING run_id,role""",
+            (status, error, job_id),
+        ).fetchone()
+        if row:
+            audit(conn, row["run_id"], "agent_job_finished", {
+                "job_id": job_id, "role": row["role"], "status": status,
+            })
+
+
+def list_agent_jobs(chat_id: str) -> list[dict]:
+    with connection() as conn:
+        rows = conn.execute(
+            """SELECT j.* FROM agent_jobs j JOIN runs r ON r.id=j.run_id
+               WHERE r.chat_id=%s ORDER BY j.started_at DESC LIMIT 50""",
+            (chat_id,),
+        ).fetchall()
+        return [_clean(row) for row in rows]
+
+
+def get_agent_job(job_id: str, chat_id: str) -> dict | None:
+    with connection() as conn:
+        row = conn.execute(
+            """SELECT j.* FROM agent_jobs j JOIN runs r ON r.id=j.run_id
+               WHERE j.id=%s AND r.chat_id=%s""",
+            (job_id, chat_id),
+        ).fetchone()
+        return _clean(row) if row else None
+
+
 def update_run(run_id: str, **fields):
     if not fields:
         return get_run(run_id)

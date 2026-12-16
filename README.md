@@ -93,6 +93,15 @@ docker compose exec -T postgres psql -U bounty -d bounty \
 
 New databases already include the `lab` platform in `db/init.sql`.
 
+For an existing database upgrading to agent-job tracking, apply:
+
+```bash
+docker compose exec -T postgres psql -U bounty -d bounty \
+  < db/migrations/003_agent_jobs.sql
+```
+
+New databases include the agent-job table in `db/init.sql`.
+
 ### 3. Build and start the stack
 
 ```bash
@@ -184,6 +193,12 @@ In the allowlisted chat:
 ```
 
 The bot should return the available commands.
+
+Use `/listagents` to see recent agent jobs and their IDs. `/status
+AGENT_JOB_ID` shows the job's role, task, process endpoint, and lifecycle
+status. `/report AGENT_JOB_ID` sends the run's persisted validated report after
+validation and report generation have completed; it does not create an
+alternate submission or bypass the normal approval gate.
 
 ### 3. Start intake
 

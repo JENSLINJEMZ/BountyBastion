@@ -86,29 +86,35 @@ def write_scope(run_id: str, parsed: dict, rules: list[dict]) -> str:
 
 
 async def invoke_agent(role: str, task: str, run_id: str, input_data: dict) -> dict:
+    job_id = db.create_agent_job(run_id, role, task)
     payload = {"task": task, "run_id": run_id, "input": input_data}
     try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(3700, connect=10)) as client:
-            for attempt in range(6):
-                try:
-                    response = await client.post(
-                        f"http://{role}-agent:8000/run",
-                        json=payload,
-                        headers={"Authorization": f"Bearer {DISPATCH_TOKEN}"},
-                    )
-                    break
-                except httpx.ConnectError:
-                    if attempt == 5:
-                        raise
-                    await asyncio.sleep(5)
-        result = response.json()
-    except (httpx.HTTPError, json.JSONDecodeError) as exc:
-        raise RuntimeError(f"{role} agent is unavailable") from exc
-    if response.status_code != 200 or not result.get("ok"):
-        raise RuntimeError(f"{role} agent failed: {str(result.get('error', 'unknown error'))[-1000:]}")
-    if not isinstance(result.get("result"), dict):
-        raise RuntimeError(f"{role} agent returned an invalid result")
-    return result["result"]
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(3700, connect=10)) as client:
+                for attempt in range(6):
+                    try:
+                        response = await client.post(
+                            f"http://{role}-agent:8000/run",
+                            json=payload,
+                            headers={"Authorization": f"Bearer {DISPATCH_TOKEN}"},
+                        )
+                        break
+                    except httpx.ConnectError:
+                        if attempt == 5:
+                            raise
+                        await asyncio.sleep(5)
+            result = response.json()
+        except (httpx.HTTPError, json.JSONDecodeError) as exc:
+            raise RuntimeError(f"{role} agent is unavailable") from exc
+        if response.status_code != 200 or not result.get("ok"):
+            raise RuntimeError(f"{role} agent failed: {str(result.get('error', 'unknown error'))[-1000:]}")
+        if not isinstance(result.get("result"), dict):
+            raise RuntimeError(f"{role} agent returned an invalid result")
+        db.finish_agent_job(job_id, "completed")
+        return result["result"]
+    except Exception as exc:
+        db.finish_agent_job(job_id, "failed", type(exc).__name__)
+        raise
 
 
 def load_evidence(run_id: str, evidence_ids: list[str]) -> list[dict]:
@@ -303,6 +309,42 @@ def findings(run_id: str, status: str | None = None):
     if status == "pending" and run["status"] == "testing":
         db.update_run(run_id, status="validating")
     return {"run_id": run_id, "chat_id": run["chat_id"], "findings": db.list_findings(run_id, status)}
+
+
+@app.get("/control/agents", dependencies=[Depends(admin)])
+def list_agents(chat_id: str):
+    return {"chat_id": chat_id, "agents": db.list_agent_jobs(chat_id)}
+
+
+@app.get("/control/agents/{job_id}", dependencies=[Depends(admin)])
+def agent_status(job_id: str, chat_id: str):
+    if not re.fullmatch(r"[0-9a-f-]{36}", job_id):
+        raise HTTPException(404, "agent job not found")
+    job = db.get_agent_job(job_id, chat_id)
+    if not job:
+        raise HTTPException(404, "agent job not found")
+    return {"chat_id": chat_id, "agent": job}
+
+
+@app.get("/control/agents/{job_id}/report", dependencies=[Depends(admin)])
+def agent_report(job_id: str, chat_id: str):
+    if not re.fullmatch(r"[0-9a-f-]{36}", job_id):
+        raise HTTPException(404, "agent job not found")
+    job = db.get_agent_job(job_id, chat_id)
+    if not job:
+        raise HTTPException(404, "agent job not found")
+    run = run_or_404(job["run_id"])
+    if job["status"] != "completed":
+        raise HTTPException(409, "agent job has not completed")
+    if run["status"] not in ("awaiting_approval", "approved", "rejected", "submitting", "submitted"):
+        raise HTTPException(409, "the run has not completed validation and report generation")
+    reports = [finding["report"] for finding in db.list_findings(run["id"], "validated") if finding.get("report")]
+    if not reports:
+        raise HTTPException(409, "no validated report is available for this run")
+    return {
+        "chat_id": chat_id, "run_id": run["id"], "agent": job,
+        "platform": run["platform"], "reports": reports,
+    }
 
 
 @app.post("/control/runs/{run_id}/findings/{finding_id}/validate", dependencies=[Depends(admin)])

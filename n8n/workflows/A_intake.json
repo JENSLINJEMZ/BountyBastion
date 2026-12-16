@@ -43,7 +43,7 @@
     {
       "parameters": {
         "mode": "runOnceForAllItems",
-        "jsCode": "const results = [];\nconst allowed = ($env.TELEGRAM_ALLOWED_CHAT_IDS || '').split(',').map(v => v.trim()).filter(Boolean);\nconst labHosts = ($env.LAB_TARGET_HOSTS || '').split(',').map(v => v.trim().toLowerCase()).filter(Boolean);\nfor (const item of $input.all()) {\n  const update = item.json;\n  const chatId = String(update.message?.chat?.id ?? update.callback_query?.message?.chat?.id ?? '');\n  if (!allowed.includes(chatId)) continue;\n  const text = update.message?.text || '';\n  const target = text.match(/^\\/target\\s+(https:\\/\\/\\S+)\\s*$/);\n  if (target) {\n    const host = target[1].slice(8).split('/')[0].toLowerCase();\n    const platform = host.endsWith('hackerone.com') ? 'hackerone' : host.endsWith('bugcrowd.com') ? 'bugcrowd' : labHosts.includes(host) ? 'lab' : 'intigriti';\n    results.push({json: {route: 'target', program_url: target[1], chat_id: chatId, platform}});\n    continue;\n  }\n  const dispatch = text.match(/^\\/dispatch\\s+([0-9a-f-]{36})\\s*$/);\n  if (dispatch) {\n    results.push({json: {route: 'dispatch', run_id: dispatch[1], chat_id: chatId}});\n    continue;\n  }\n  const decision = String(update.callback_query?.data || '').match(/^([ar]):([0-9a-f-]{36}):([0-9a-f]{16})$/);\n  if (decision) {\n    results.push({json: {route: 'decision', decision: decision[1] === 'a' ? 'approve' : 'reject', run_id: decision[2], challenge: decision[3], chat_id: chatId, feedback: decision[1] === 'a' ? '' : 'Rejected by the allowlisted Telegram user.'}});\n    continue;\n  }\n  if (text) results.push({json: {route: 'help', chat_id: chatId}});\n}\nreturn results;"
+        "jsCode": "const results = [];\nconst allowed = ($env.TELEGRAM_ALLOWED_CHAT_IDS || '').split(',').map(v => v.trim()).filter(Boolean);\nconst labHosts = ($env.LAB_TARGET_HOSTS || '').split(',').map(v => v.trim().toLowerCase()).filter(Boolean);\nfor (const item of $input.all()) {\n  const update = item.json;\n  const chatId = String(update.message?.chat?.id ?? update.callback_query?.message?.chat?.id ?? '');\n  if (!allowed.includes(chatId)) continue;\n  const text = update.message?.text || '';\n  const target = text.match(/^\\/target\\s+(https:\\/\\/\\S+)\\s*$/);\n  if (target) {\n    const host = target[1].slice(8).split('/')[0].toLowerCase();\n    const platform = host.endsWith('hackerone.com') ? 'hackerone' : host.endsWith('bugcrowd.com') ? 'bugcrowd' : labHosts.includes(host) ? 'lab' : 'intigriti';\n    results.push({json: {route: 'target', program_url: target[1], chat_id: chatId, platform}});\n    continue;\n  }\n  const dispatch = text.match(/^\\/dispatch\\s+([0-9a-f-]{36})\\s*$/);\n  if (dispatch) {\n    results.push({json: {route: 'dispatch', run_id: dispatch[1], chat_id: chatId}});\n    continue;\n  }\n  if (/^\\/listagents\\s*$/.test(text)) {\n    results.push({json: {route: 'listagents', chat_id: chatId}});\n    continue;\n  }\n  const status = text.match(/^\\/status\\s+([0-9a-f-]{36})\\s*$/);\n  if (status) {\n    results.push({json: {route: 'status', job_id: status[1], chat_id: chatId}});\n    continue;\n  }\n  const report = text.match(/^\\/report\\s+([0-9a-f-]{36})\\s*$/);\n  if (report) {\n    results.push({json: {route: 'report', job_id: report[1], chat_id: chatId}});\n    continue;\n  }\n  const decision = String(update.callback_query?.data || '').match(/^([ar]):([0-9a-f-]{36}):([0-9a-f]{16})$/);\n  if (decision) {\n    results.push({json: {route: 'decision', decision: decision[1] === 'a' ? 'approve' : 'reject', run_id: decision[2], challenge: decision[3], chat_id: chatId, feedback: decision[1] === 'a' ? '' : 'Rejected by the allowlisted Telegram user.'}});\n    continue;\n  }\n  if (text) results.push({json: {route: 'help', chat_id: chatId}});\n}\nreturn results;"
       },
       "id": "a-parse",
       "name": "Route Telegram Update",
@@ -53,6 +53,288 @@
         -660,
         0
       ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "a-is-listagents",
+              "leftValue": "={{ $json.route }}",
+              "rightValue": "listagents",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "a-if-listagents",
+      "name": "List Agents Command?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        -220,
+        920
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ 'http://mcp-gateway:8000/control/agents?chat_id=' + encodeURIComponent($json.chat_id) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{$env.GATEWAY_ADMIN_TOKEN}}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "a-list-agents",
+      "name": "Get Agent Jobs",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        40,
+        920
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const data = $input.first().json;\nif (!Array.isArray(data.agents)) return [{json: {chat_id: $('Route Telegram Update').item.json.chat_id, text: data.detail || data.error || 'Could not load agent jobs.'}}];\nconst agents = data.agents;\nlet text = agents.length ? 'Agent jobs (newest first):\\n' + agents.map(a => `ID: ${a.id} | ${a.role} / ${a.task} | ${a.status}`).join('\\n') : 'No agent jobs found. Start a run with /target and /dispatch.';\nif (text.length > 3900) text = text.slice(0, 3800) + '\\n[Output shortened; use /status <ID> for details.]';\nreturn [{json: {chat_id: data.chat_id, text}}];"
+      },
+      "id": "a-format-agents",
+      "name": "Format Agent Job List",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        280,
+        920
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "={{ $json.chat_id }}",
+        "text": "={{ $json.text }}",
+        "additionalFields": {}
+      },
+      "id": "a-send-agents",
+      "name": "Send Agent Job List",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        520,
+        920
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "sgJWRrLeu6vkdqZB",
+          "name": "Telegram account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "a-is-status",
+              "leftValue": "={{ $json.route }}",
+              "rightValue": "status",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "a-if-status",
+      "name": "Status Command?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        -220,
+        1120
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ 'http://mcp-gateway:8000/control/agents/' + $json.job_id + '?chat_id=' + encodeURIComponent($json.chat_id) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{$env.GATEWAY_ADMIN_TOKEN}}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "a-get-agent-status",
+      "name": "Get Agent Job Status",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        40,
+        1120
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const data = $input.first().json;\nif (!data.agent) return [{json: {chat_id: $('Route Telegram Update').item.json.chat_id, text: data.detail || data.error || 'Agent job not found or status unavailable.'}}];\nconst a = data.agent;\nconst date = value => value ? new Date(value).toISOString() : 'not finished';\nconst text = `Agent job status\\nID: ${a.id}\\nName: ${a.role}\\nTask: ${a.task}\\nProcess: ${a.process}\\nStatus: ${a.status}\\nRun: ${a.run_id}\\nStarted: ${date(a.started_at)}\\nCompleted: ${date(a.completed_at)}${a.error ? `\\nError: ${a.error}` : ''}`;\nreturn [{json: {chat_id: data.chat_id, text}}];"
+      },
+      "id": "a-format-agent-status",
+      "name": "Format Agent Job Status",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        280,
+        1120
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "={{ $json.chat_id }}",
+        "text": "={{ $json.text }}",
+        "additionalFields": {}
+      },
+      "id": "a-send-agent-status",
+      "name": "Send Agent Job Status",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        520,
+        1120
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "sgJWRrLeu6vkdqZB",
+          "name": "Telegram account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "a-is-report",
+              "leftValue": "={{ $json.route }}",
+              "rightValue": "report",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "a-if-report",
+      "name": "Report Command?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        -220,
+        1320
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ 'http://mcp-gateway:8000/control/agents/' + $json.job_id + '/report?chat_id=' + encodeURIComponent($json.chat_id) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{$env.GATEWAY_ADMIN_TOKEN}}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "a-get-agent-report",
+      "name": "Get Completed Agent Report",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        40,
+        1320
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const data = $input.first().json;\nif (!Array.isArray(data.reports) || !data.reports.length) return [{json: {chat_id: $('Route Telegram Update').item.json.chat_id, text: data.detail || data.error || 'No completed validated report is available for this agent job.'}}];\nconst reports = data.reports;\nconst messages = reports.map((r, i) => {\n  const heading = `VALIDATED REPORT ${i + 1}/${reports.length}\\nRun: ${data.run_id}\\nAgent job: ${data.agent.id}\\nPlatform: ${data.platform}\\nSeverity: ${r.severity}\\nAsset: ${r.asset}\\nWeakness: ${r.weakness || 'select manually'}\\nVRT: ${r.vrt || 'select manually'}\\n\\n`;\n  const body = heading + (r.submission?.title || 'Untitled finding') + '\\n\\n' + (r.submission?.description || '');\n  return {json: {chat_id: data.chat_id, text: body.length > 3900 ? body.slice(0, 3800) + '\\n\\n[Truncated; use n8n execution history for the complete draft.]' : body}};\n});\nreturn messages;"
+      },
+      "id": "a-format-agent-report",
+      "name": "Format Completed Agent Report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        280,
+        1320
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "={{ $json.chat_id }}",
+        "text": "={{ $json.text }}",
+        "additionalFields": {}
+      },
+      "id": "a-send-agent-report",
+      "name": "Send Completed Agent Report",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        520,
+        1320
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "sgJWRrLeu6vkdqZB",
+          "name": "Telegram account"
+        }
+      }
     },
     {
       "parameters": {
@@ -368,7 +650,7 @@
         "resource": "message",
         "operation": "sendMessage",
         "chatId": "={{ $json.chat_id }}",
-        "text": "=Available commands:\n/target https://hackerone.com/PROGRAM\n/dispatch RUN_ID\n\nThe target command fetches scope; dispatch requires two vaulted test accounts and explicit automation confirmation.",
+        "text": "=Available commands:\n/target https://hackerone.com/PROGRAM\n/dispatch RUN_ID\n/listagents\n/status AGENT_JOB_ID\n/report AGENT_JOB_ID\n\nAgent job IDs are listed by /listagents. /report is available only after validation and report generation complete.",
         "additionalFields": {}
       },
       "id": "a-help",
@@ -506,7 +788,127 @@
         ],
         [
           {
+            "node": "List Agents Command?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List Agents Command?": {
+      "main": [
+        [
+          {
+            "node": "Get Agent Jobs",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Status Command?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Agent Jobs": {
+      "main": [
+        [
+          {
+            "node": "Format Agent Job List",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Agent Job List": {
+      "main": [
+        [
+          {
+            "node": "Send Agent Job List",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Status Command?": {
+      "main": [
+        [
+          {
+            "node": "Get Agent Job Status",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Report Command?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Agent Job Status": {
+      "main": [
+        [
+          {
+            "node": "Format Agent Job Status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Agent Job Status": {
+      "main": [
+        [
+          {
+            "node": "Send Agent Job Status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Report Command?": {
+      "main": [
+        [
+          {
+            "node": "Get Completed Agent Report",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
             "node": "Help Command?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Completed Agent Report": {
+      "main": [
+        [
+          {
+            "node": "Format Completed Agent Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Completed Agent Report": {
+      "main": [
+        [
+          {
+            "node": "Send Completed Agent Report",
             "type": "main",
             "index": 0
           }

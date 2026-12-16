@@ -51,6 +51,22 @@ class WorkflowTests(unittest.TestCase):
             node = next(node for node in intake["nodes"] if node["id"] == node_id)
             self.assertEqual(node["onError"], "continueRegularOutput")
         self.assertIn("Authorized Lab Host?", intake["connections"])
+        for node_name in ("List Agents Command?", "Status Command?", "Report Command?"):
+            self.assertIn(node_name, intake["connections"])
+        node_names = {node["name"] for node in intake["nodes"]}
+        self.assertTrue({
+            "Get Agent Jobs", "Get Agent Job Status", "Get Completed Agent Report",
+            "Send Agent Job List", "Send Agent Job Status", "Send Completed Agent Report",
+        }.issubset(node_names))
+        router = next(node for node in intake["nodes"] if node["id"] == "a-parse")["parameters"]["jsCode"]
+        self.assertIn(r"/^\/listagents\s*$/", router)
+        self.assertIn(r"/^\/status\s+([0-9a-f-]{36})\s*$/", router)
+        self.assertIn(r"/^\/report\s+([0-9a-f-]{36})\s*$/", router)
+        self.assertIn("/control/agents/", " ".join(
+            node["parameters"].get("url", "")
+            for node in intake["nodes"]
+            if node["type"] == "n8n-nodes-base.httpRequest"
+        ))
         reporting = next(workflow for workflow in workflows if workflow["id"] == "D20t8XVeugchzsNO")
         self.assertIn("Authorized Lab Run?", reporting["connections"])
         self.assertIn("Send Run Completion Receipt", {node["name"] for node in reporting["nodes"]})

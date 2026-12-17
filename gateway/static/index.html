@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>BountyBastion Operations</title>
+  <link rel="stylesheet" href="/dashboard-assets/dashboard.css">
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/dashboard"><span class="brand-mark">BB</span><span>BountyBastion <small>OPERATIONS</small></span></a>
+    <div class="top-actions">
+      <span id="connection-state" class="connection"><i></i>Locked</span>
+      <button id="refresh-button" class="button secondary" type="button" disabled>Refresh</button>
+      <button id="logout-button" class="button secondary" type="button" hidden>Lock</button>
+    </div>
+  </header>
+
+  <main>
+    <section id="login-panel" class="login-panel">
+      <div class="eyebrow">LOCAL OPERATIONS CONSOLE</div>
+      <h1>Run overview</h1>
+      <p>Unlock with the gateway admin token from your private <code>.env</code>. The token stays in this tab and is not saved.</p>
+      <form id="login-form">
+        <label for="admin-token">Gateway admin token</label>
+        <div class="token-row">
+          <input id="admin-token" type="password" autocomplete="off" required placeholder="Paste GATEWAY_ADMIN_TOKEN">
+          <button class="button primary" type="submit">Unlock dashboard</button>
+        </div>
+      </form>
+      <div id="login-error" class="error" role="alert" hidden></div>
+    </section>
+
+    <section id="dashboard" hidden>
+      <div class="page-heading">
+        <div><div class="eyebrow">SYSTEM OVERVIEW</div><h1>Operations</h1><p>Run state, agent activity, findings, and audit history.</p></div>
+        <span id="last-updated" class="muted"></span>
+      </div>
+      <div id="overview-error" class="error" role="alert" hidden></div>
+      <div id="summary-cards" class="summary-grid"></div>
+      <div class="work-area">
+        <section class="panel runs-panel">
+          <div class="panel-heading"><div><div class="eyebrow">LATEST ACTIVITY</div><h2>Runs</h2></div><span id="run-count" class="count"></span></div>
+          <div class="filters">
+            <input id="run-search" type="search" placeholder="Search program, status, or ID">
+            <select id="status-filter" aria-label="Filter by run status"><option value="">All statuses</option></select>
+          </div>
+          <div class="table-scroll">
+            <table><thead><tr><th>PROGRAM</th><th>STATUS</th><th>JOBS</th><th>FINDINGS</th><th>UPDATED</th></tr></thead><tbody id="runs-body"></tbody></table>
+          </div>
+          <p id="empty-runs" class="empty" hidden>No runs match this filter.</p>
+        </section>
+        <section id="run-detail" class="panel detail-panel">
+          <div class="empty-state"><span class="empty-icon">↖</span><h2>Select a run</h2><p>Choose a run to inspect its agent jobs, findings, evidence index, and audit events.</p></div>
+        </section>
+      </div>
+      <section class="panel jobs-panel">
+        <div class="panel-heading"><div><div class="eyebrow">WORKERS</div><h2>Recent agent jobs</h2></div><span class="muted">Latest 100</span></div>
+        <div class="table-scroll">
+          <table><thead><tr><th>AGENT</th><th>TASK</th><th>RUN</th><th>STATUS</th><th>STARTED</th></tr></thead><tbody id="jobs-body"></tbody></table>
+        </div>
+        <p id="empty-jobs" class="empty" hidden>No agent jobs recorded yet.</p>
+      </section>
+      <footer>Read-only dashboard · Data refreshes every 30 seconds · Approval and submission remain in Telegram.</footer>
+    </section>
+  </main>
+  <script src="/dashboard-assets/dashboard.js" defer></script>
+</body>
+</html>

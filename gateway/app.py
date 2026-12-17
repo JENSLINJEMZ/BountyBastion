@@ -14,7 +14,9 @@ from pathlib import Path
 
 import httpx
 from fastapi import Body, Depends, FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse
 from psycopg.types.json import Jsonb
+from starlette.staticfiles import StaticFiles
 
 import database as db
 import tools
@@ -38,6 +40,8 @@ async def lifespan(_):
 
 app = FastAPI(title="Scoped Bug Bounty Gateway", lifespan=lifespan)
 app.mount("/mcp", tools.mcp.streamable_http_app())
+STATIC_DIR = Path(__file__).parent / "static"
+app.mount("/dashboard-assets", StaticFiles(directory=STATIC_DIR), name="dashboard-assets")
 app.add_middleware(tools.MCPAuthMiddleware)
 
 
@@ -180,6 +184,35 @@ def validate_result(run: dict, result: dict) -> tuple[list[dict], list[dict]]:
 @app.get("/health")
 def health():
     return {"status": "ok"}
+
+
+@app.get("/dashboard", include_in_schema=False)
+def dashboard():
+    return FileResponse(
+        STATIC_DIR / "index.html",
+        headers={
+            "Cache-Control": "no-store",
+            "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'",
+            "X-Content-Type-Options": "nosniff",
+            "X-Frame-Options": "DENY",
+            "Referrer-Policy": "no-referrer",
+        },
+    )
+
+
+@app.get("/control/dashboard", dependencies=[Depends(admin)])
+def dashboard_overview():
+    return db.dashboard_overview()
+
+
+@app.get("/control/dashboard/runs/{run_id}", dependencies=[Depends(admin)])
+def dashboard_run(run_id: str):
+    if not re.fullmatch(r"[0-9a-f-]{36}", run_id):
+        raise HTTPException(404, "run not found")
+    result = db.dashboard_run(run_id)
+    if not result:
+        raise HTTPException(404, "run not found")
+    return result
 
 
 @app.post("/control/runs", dependencies=[Depends(admin)])

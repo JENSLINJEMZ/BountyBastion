@@ -57,6 +57,86 @@ def get_run(run_id: str) -> dict | None:
         return conn.execute("SELECT * FROM runs WHERE id=%s", (run_id,)).fetchone()
 
 
+def dashboard_overview(limit: int = 100) -> dict:
+    with connection() as conn:
+        runs = conn.execute(
+            """SELECT r.id,r.platform,r.handle,r.status,r.created_at,r.updated_at,
+                      (SELECT count(*) FROM findings f WHERE f.run_id=r.id) AS finding_count,
+                      (SELECT count(*) FROM findings f WHERE f.run_id=r.id AND f.status='validated') AS validated_count,
+                      (SELECT count(*) FROM agent_jobs j WHERE j.run_id=r.id) AS agent_job_count,
+                      (SELECT count(*) FROM agent_jobs j WHERE j.run_id=r.id AND j.status='running') AS running_job_count
+               FROM runs r ORDER BY r.created_at DESC LIMIT %s""",
+            (limit,),
+        ).fetchall()
+        statuses = conn.execute(
+            "SELECT status,count(*) AS count FROM runs GROUP BY status ORDER BY status"
+        ).fetchall()
+        totals = conn.execute(
+            """SELECT
+                   (SELECT count(*) FROM runs) AS total_runs,
+                   (SELECT count(*) FROM runs WHERE status IN
+                    ('intake','ready','planned','testing','validating','validation_complete',
+                     'awaiting_approval','approved','submitting')) AS active_runs,
+                   (SELECT count(*) FROM agent_jobs WHERE status='running') AS running_agent_jobs,
+                   (SELECT count(*) FROM findings WHERE status='validated') AS validated_findings"""
+        ).fetchone()
+        jobs = conn.execute(
+            """SELECT j.id,j.run_id,j.role,j.task,j.process,j.status,j.error,j.started_at,j.completed_at
+               FROM agent_jobs j JOIN runs r ON r.id=j.run_id
+               ORDER BY j.started_at DESC LIMIT 100"""
+        ).fetchall()
+    return {
+        "runs": [_clean(row) for row in runs],
+        "run_statuses": [_clean(row) for row in statuses],
+        "totals": _clean(totals),
+        "recent_agent_jobs": [_clean(row) for row in jobs],
+    }
+
+
+def dashboard_run(run_id: str) -> dict | None:
+    with connection() as conn:
+        run = conn.execute(
+            """SELECT id,program_url,platform,handle,status,automation_confirmed,workstreams,
+                      created_at,updated_at
+               FROM runs WHERE id=%s""",
+            (run_id,),
+        ).fetchone()
+        if not run:
+            return None
+        jobs = conn.execute(
+            """SELECT id,role,task,process,status,error,started_at,completed_at
+               FROM agent_jobs WHERE run_id=%s ORDER BY started_at""",
+            (run_id,),
+        ).fetchall()
+        findings = conn.execute(
+            """SELECT id,source_role,title,asset,description,steps,evidence,status,confidence,
+                      validator_notes,report,external_id,created_at,updated_at
+               FROM findings WHERE run_id=%s ORDER BY created_at,id""",
+            (run_id,),
+        ).fetchall()
+        audit_events = conn.execute(
+            """SELECT event,data,created_at FROM audit_log
+               WHERE run_id=%s ORDER BY created_at DESC,id DESC LIMIT 100""",
+            (run_id,),
+        ).fetchall()
+        assets = conn.execute(
+            "SELECT count(*) AS count FROM assets WHERE run_id=%s", (run_id,)
+        ).fetchone()["count"]
+        evidence = conn.execute(
+            """SELECT id,kind,metadata,created_at FROM evidence
+               WHERE run_id=%s ORDER BY created_at DESC LIMIT 100""",
+            (run_id,),
+        ).fetchall()
+    return {
+        "run": _clean(run),
+        "jobs": [_clean(row) for row in jobs],
+        "findings": [_clean(row) for row in findings],
+        "audit_events": [_clean(row) for row in audit_events],
+        "assets_count": assets,
+        "evidence": [_clean(row) for row in evidence],
+    }
+
+
 def create_agent_job(run_id: str, role: str, task: str) -> str:
     job_id = str(uuid.uuid4())
     with connection() as conn:

@@ -14,6 +14,9 @@ BountyBastion is a self-hosted, multi-agent bug-bounty automation platform. It a
 - **Role-isolated agents:** planner, recon, web-app, browser, lateral, validator, and reporter agents run in separate containers and networks.
 - **Independent proof:** a finding becomes `validated` only after a fresh validator reproduces it and assigns a confidence score of at least **0.85**.
 - **Human approval:** nothing is submitted to a bounty platform without an explicit Telegram approval from the originating allowlisted chat.
+- **Telegram operations:** `/listagents` lists recent agent jobs; `/status AGENT_JOB_ID` shows the job role, task, process, and lifecycle; `/report AGENT_JOB_ID` sends the persisted report after the job and validation/report pipeline complete.
+- **Operations dashboard:** a read-only, admin-token-protected view of runs, agent jobs, findings, evidence metadata, and audit history, refreshed every 30 seconds.
+- **Run history:** agent job IDs, role/task, process endpoint, start/end timestamps, status, and failure type are persisted in Postgres.
 - **Secret isolation:** NVIDIA keys stay in `.env`; platform and test-account credentials stay in n8n's encrypted credential vault.
 - **No public tunnel required:** Telegram Bot API polling works over outbound HTTPS without exposing an n8n webhook to the Internet.
 - **Owned-lab support:** exact-host lab targets are supported for safe workflow testing, with external submission disabled.
@@ -32,6 +35,8 @@ n8n ──control──> MCP gateway ──role-isolated networks──> 7 Herme
                       ├─ scoped HTTP / recon / browser   └─ NIM proxy ──> NVIDIA
                       ├─ evidence storage
                       └─ Postgres: runs, findings, validation, reports, approvals
+
+Browser ──loopback only──> read-only operations dashboard
 ```
 
 Agents have no direct Internet access. The gateway mediates target traffic, scope checks, evidence storage, temporary email, validation, and approval gates.
@@ -178,6 +183,24 @@ Activate them in this order so downstream webhooks exist before intake:
 
 The `telegram-poller` service performs Bot API `getUpdates` with a persistent offset and forwards updates to Workflow A through an authenticated internal webhook. No public callback URL or HTTPS tunnel is required.
 
+### Telegram commands
+
+In the configured allowlisted chat:
+
+| Command | Purpose |
+|---|---|
+| `/help` | Show available bot commands |
+| `/target PROGRAM_URL` | Fetch and store the program's authoritative scope |
+| `/dispatch RUN_ID` | Confirm policy review and start the run using the vaulted test accounts |
+| `/listagents` | List recent agent jobs and their IDs |
+| `/status AGENT_JOB_ID` | Show a job's role, task, process endpoint, status, and timestamps |
+| `/report AGENT_JOB_ID` | Send the run's persisted validated report when reporting is complete |
+
+Agent job IDs identify individual agent tasks, not Docker containers. The
+`/report` command only retrieves report drafts after the job is completed and
+the run has passed validation and report generation. It does not approve or
+submit a report; the existing Telegram approval step remains required.
+
 ## Run a target
 
 ### 1. Verify the program rules
@@ -194,11 +217,9 @@ In the allowlisted chat:
 
 The bot should return the available commands.
 
-Use `/listagents` to see recent agent jobs and their IDs. `/status
-AGENT_JOB_ID` shows the job's role, task, process endpoint, and lifecycle
-status. `/report AGENT_JOB_ID` sends the run's persisted validated report after
-validation and report generation have completed; it does not create an
-alternate submission or bypass the normal approval gate.
+Use `/listagents` to find job IDs and `/status AGENT_JOB_ID` to inspect a job.
+After the run has completed validation and report generation, use
+`/report AGENT_JOB_ID` to resend its validated report.
 
 ### 3. Start intake
 
@@ -249,6 +270,43 @@ Taxonomy values are not invented. The reporter emits known weakness/VRT identifi
 
 ## Verification and operations
 
+### Operations dashboard
+
+The read-only dashboard is available at `http://127.0.0.1:8000/dashboard` after
+the gateway is running. Unlock it with `GATEWAY_ADMIN_TOKEN` from your private
+`.env` file. The token stays in the open browser tab and is not saved. The
+dashboard shows recent runs, agent jobs, findings, evidence metadata, and run
+audit history; approval and submission still require Telegram.
+
+The gateway dashboard port is bound to the host loopback interface only. To
+view it from another machine, create an SSH tunnel to the Docker host:
+
+```bash
+ssh -L 8000:127.0.0.1:8000 USER@HOST
+```
+
+Then open `http://127.0.0.1:8000/dashboard` on your workstation. Do not publish
+the gateway port to a public or untrusted network.
+
+### Testing and dependency maintenance
+
+Run the core checks locally with:
+
+```bash
+.venv/bin/python -m unittest discover -s tests -v
+.venv/bin/python -m compileall -q agents gateway nim_proxy scripts tests
+node --check gateway/static/dashboard.js
+python3 -m json.tool n8n/workflows/A_intake.json >/dev/null
+docker compose --env-file .env.example config --quiet
+```
+
+Review Python, base-image, Compose-image, and GitHub Actions updates regularly.
+For each update, pin or review the exact version, inspect its release/security
+notes, run the checks above, and rebuild the affected image before deployment.
+Do not auto-merge dependency or image updates. This repository currently has no
+configured CI workflow or automated dependency-update schedule; these checks
+and update reviews must be run manually.
+
 ```bash
 # Unit and workflow tests
 .venv/bin/python -m unittest discover -s tests -v
@@ -282,7 +340,8 @@ For production hardening, pin the Hermes image and Go recon tools to reviewed di
 - `agents/prompts/` — one role prompt per agent
 - `telegram_poller/` — token-isolated Telegram polling and forwarding
 - `gateway/` — MCP tools, scope enforcement, temporary email, persistence, validation, and approval gates
+- `gateway/static/` — read-only operations dashboard UI (served at `/dashboard`)
 - `n8n/workflows/` — A intake, B dispatch, C validation, D reporting/approval exports
 - `db/` — schema and database migrations
 - `docs/bounty-bastion-thumbnail.svg` — scalable project thumbnail
-- `tests/` — scope, adapter, gate, result, and workflow tests
+- `tests/` — scope, adapter, gate, result, dashboard, and workflow tests

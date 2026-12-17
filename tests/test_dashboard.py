@@ -1,0 +1,82 @@
+import os
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from fastapi import HTTPException
+from fastapi.testclient import TestClient
+from starlette.requests import Request
+
+os.environ.setdefault("DATABASE_URL", "postgresql://test:test@localhost/test")
+os.environ.setdefault("GATEWAY_ADMIN_TOKEN", "test")
+os.environ.setdefault("AGENT_DISPATCH_TOKEN", "test")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "gateway"))
+from app import admin, app, dashboard, dashboard_overview, dashboard_run
+
+
+class DashboardTests(unittest.TestCase):
+    def test_dashboard_shell_sets_security_headers(self):
+        response = dashboard()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers["cache-control"], "no-store")
+        self.assertIn("frame-ancestors 'none'", response.headers["content-security-policy"])
+        self.assertEqual(response.headers["x-frame-options"], "DENY")
+
+    def test_dashboard_route_serves_the_static_ui(self):
+        response = TestClient(app).get("/dashboard")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("BountyBastion Operations", response.text)
+
+    def test_dashboard_api_rejects_missing_token(self):
+        response = TestClient(app).get("/control/dashboard")
+        self.assertEqual(response.status_code, 401)
+
+    def test_dashboard_api_requires_admin_token(self):
+        def request(token):
+            return Request({
+                "type": "http",
+                "headers": [(b"authorization", f"Bearer {token}".encode())],
+            })
+
+        with self.assertRaises(HTTPException) as error:
+            admin(request("wrong"))
+        self.assertEqual(error.exception.status_code, 401)
+        self.assertIsNone(admin(request("test")))
+
+    def test_dashboard_api_returns_overview_when_authenticated(self):
+        data = {"runs": [], "run_statuses": [], "recent_agent_jobs": []}
+        with patch("app.db.dashboard_overview", return_value=data):
+            response = TestClient(app).get(
+                "/control/dashboard",
+                headers={"Authorization": "Bearer test"},
+            )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), data)
+
+    def test_overview_returns_gateway_dashboard_data(self):
+        data = {"runs": [], "run_statuses": [], "recent_agent_jobs": []}
+        with patch("app.db.dashboard_overview", return_value=data):
+            self.assertEqual(dashboard_overview(), data)
+
+    def test_run_detail_rejects_malformed_and_unknown_ids(self):
+        with self.assertRaises(HTTPException) as malformed:
+            dashboard_run("not-a-run-id")
+        self.assertEqual(malformed.exception.status_code, 404)
+
+        run_id = "123e4567-e89b-42d3-a456-426614174000"
+        with patch("app.db.dashboard_run", return_value=None):
+            with self.assertRaises(HTTPException) as missing:
+                dashboard_run(run_id)
+        self.assertEqual(missing.exception.status_code, 404)
+
+    def test_run_detail_returns_only_the_requested_run(self):
+        run_id = "123e4567-e89b-42d3-a456-426614174000"
+        data = {"run": {"id": run_id}, "jobs": [], "findings": [], "audit_events": [], "evidence": []}
+        with patch("app.db.dashboard_run", return_value=data) as get_dashboard_run:
+            self.assertEqual(dashboard_run(run_id), data)
+        get_dashboard_run.assert_called_once_with(run_id)
+
+
+if __name__ == "__main__":
+    unittest.main()

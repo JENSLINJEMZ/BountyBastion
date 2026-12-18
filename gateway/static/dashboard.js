@@ -1,7 +1,7 @@
 "use strict";
 
 (() => {
-  const state = { token: "", overview: null, selectedRun: null };
+  const state = { token: "", overview: null, selectedRun: null, refreshing: false };
   const byId = (id) => document.getElementById(id);
   const loginPanel = byId("login-panel");
   const dashboard = byId("dashboard");
@@ -23,8 +23,13 @@
     return Number.isNaN(date.getTime()) ? "—" : date.toLocaleString();
   }
 
+  function statusLabel(status) {
+    return String(status || "unknown").replaceAll("_", " ");
+  }
+
   function pill(status) {
-    return node("span", `pill ${String(status || "").toLowerCase().replace(/[^a-z0-9_-]/g, "")}`, status || "unknown");
+    const label = statusLabel(status);
+    return node("span", `pill ${String(status || "").toLowerCase().replace(/[^a-z0-9_-]/g, "")}`, label);
   }
 
   async function request(path) {
@@ -49,7 +54,7 @@
     dashboard.hidden = true;
     loginPanel.hidden = false;
     byId("connection-state").classList.remove("online");
-    byId("connection-state").lastChild.textContent = "Locked";
+    byId("connection-label").textContent = "Locked";
     byId("refresh-button").disabled = true;
     byId("logout-button").hidden = true;
     loginError.textContent = message;
@@ -60,29 +65,72 @@
     const statuses = new Map((data.run_statuses || []).map((item) => [item.status, Number(item.count)]));
     const totals = data.totals || {};
     const values = [
-      ["Total runs", totals.total_runs || 0],
-      ["Runs in progress", totals.active_runs || 0],
-      ["Running agents", totals.running_agent_jobs || 0],
-      ["Validated findings", totals.validated_findings || 0],
-      ["Awaiting approval", statuses.get("awaiting_approval") || 0],
+      ["Total runs", totals.total_runs || 0, "◷", "All recorded program runs"],
+      ["Active runs", totals.active_runs || 0, "↗", "Currently in the pipeline"],
+      ["Running agents", totals.running_agent_jobs || 0, "⌘", "Workers executing now"],
+      ["Validated findings", totals.validated_findings || 0, "✓", "Independently reproduced"],
+      ["Awaiting approval", statuses.get("awaiting_approval") || 0, "◉", "Requires Telegram review"],
     ];
     const cards = byId("summary-cards");
-    cards.replaceChildren(...values.map(([label, value]) => {
+    cards.replaceChildren(...values.map(([label, value, icon, footnote]) => {
       const card = node("div", "stat-card");
-      card.append(node("div", "stat-label", label), node("div", "stat-value", value));
+      const top = node("div", "stat-top");
+      top.append(node("div", "stat-label", label), node("span", "stat-icon", icon));
+      card.append(top, node("div", "stat-value", value), node("div", "stat-footnote", footnote));
       return card;
     }));
+    byId("nav-run-count").textContent = totals.total_runs || 0;
 
     const select = byId("status-filter");
     const current = select.value;
     select.replaceChildren(node("option", "", "All statuses"));
     select.firstChild.value = "";
     [...statuses.keys()].sort().forEach((status) => {
-      const option = node("option", "", `${status} (${statuses.get(status)})`);
+      const option = node("option", "", `${statusLabel(status)} (${statuses.get(status)})`);
       option.value = status;
       select.append(option);
     });
-    select.value = current;
+    select.value = statuses.has(current) ? current : "";
+    renderStatusDistribution(statuses);
+    renderQueueOverview(data.recent_agent_jobs || [], totals.running_agent_jobs || 0);
+  }
+
+  function renderStatusDistribution(statuses) {
+    const chart = byId("status-chart");
+    const entries = [...statuses.entries()].sort((a, b) => b[1] - a[1]);
+    const total = entries.reduce((sum, [, count]) => sum + count, 0);
+    if (!total) {
+      chart.replaceChildren(node("p", "chart-empty", "Run status data will appear here when runs are recorded."));
+      return;
+    }
+    chart.replaceChildren(...entries.map(([status, count]) => {
+      const row = node("div", "status-row");
+      const track = node("progress", `status-track ${String(status).toLowerCase().replace(/[^a-z0-9_-]/g, "")}`);
+      track.max = total;
+      track.value = count;
+      track.setAttribute("aria-label", `${statusLabel(status)}: ${count} of ${total} runs`);
+      row.append(node("span", "status-row-label", statusLabel(status)), track, node("span", "status-row-count", count));
+      return row;
+    }));
+  }
+
+  function renderQueueOverview(jobs, runningTotal) {
+    const running = Number(runningTotal);
+    const failed = jobs.filter((job) => job.status === "failed").length;
+    const completed = jobs.filter((job) => job.status === "completed").length;
+    const queue = byId("queue-overview");
+    queue.replaceChildren(
+      ...[
+        ["Running", running, "is-running"],
+        ["Completed", completed, ""],
+        ["Failed · latest 100", failed, "is-failed"],
+      ].map(([label, value, className]) => {
+        const metric = node("div", "queue-metric");
+        metric.append(node("div", `queue-value ${className}`, value), node("div", "queue-label", label));
+        return metric;
+      }),
+      node("div", "queue-caption", "Completion and failure counts are based on the latest 100 recorded jobs."),
+    );
   }
 
   function matchesFilter(run) {
@@ -100,25 +148,51 @@
     runsBody.replaceChildren(...visible.map((run) => {
       const row = node("tr", state.selectedRun === run.id ? "selected" : "");
       row.dataset.runId = run.id;
+      row.tabIndex = 0;
+      row.setAttribute("aria-label", `Open run for ${run.handle} on ${run.platform}, status ${statusLabel(run.status)}`);
       const program = node("td");
       program.append(node("div", "program", `${run.handle} · ${run.platform}`), node("div", "subline", run.id));
       const status = node("td");
       status.append(pill(run.status));
+      const jobCount = Number(run.agent_job_count || 0);
+      const runningCount = Number(run.running_job_count || 0);
+      const jobs = node("td", "");
+      jobs.append(node("strong", "", jobCount), node("div", "subline", `${runningCount} running`));
+      const findings = node("td", "");
+      findings.append(node("strong", "", `${run.validated_count || 0} / ${run.finding_count || 0}`), node("div", "subline", "validated"));
+      const actionCell = node("td", "");
+      const action = node("button", "table-action");
+      action.type = "button";
+      action.setAttribute("aria-label", `View run ${run.handle}`);
+      action.append(node("span", "", "↗"));
+      action.addEventListener("click", (event) => {
+        event.stopPropagation();
+        loadRun(run.id);
+      });
+      actionCell.append(action);
       row.append(
         program,
         status,
-        node("td", "", run.running_job_count ? `${run.running_job_count} running / ${run.agent_job_count}` : run.agent_job_count),
-        node("td", "", `${run.validated_count}/${run.finding_count}`),
+        jobs,
+        findings,
         node("td", "", formatDate(run.updated_at)),
+        actionCell,
       );
       row.addEventListener("click", () => loadRun(run.id));
+      row.addEventListener("keydown", (event) => {
+        if (event.target === row && (event.key === "Enter" || event.key === " ")) {
+          event.preventDefault();
+          loadRun(run.id);
+        }
+      });
       return row;
     }));
   }
 
-  function section(title, content) {
+  function section(title, content, emptyMessage) {
     const wrapper = node("section");
     wrapper.append(node("h3", "section-title", title), content);
+    if (!content.childElementCount) content.append(node("p", "detail-empty", emptyMessage));
     return wrapper;
   }
 
@@ -152,9 +226,12 @@
       ["Created", formatDate(run.created_at)],
       ["Updated", formatDate(run.updated_at)],
       ["In-scope assets found", data.assets_count],
+      ["Automation policy", run.automation_confirmed ? "Confirmed" : "Not confirmed"],
+      ["Workstreams", Array.isArray(run.workstreams) ? run.workstreams.join(", ") : (run.workstreams || "—")],
     ].forEach(([label, value]) => {
       const item = node("div", "meta-item");
-      item.append(node("span", "", label), node("strong", "", value));
+      item.append(node("span", "", label));
+      item.append(label === "Status" ? pill(value) : node("strong", "", value));
       meta.append(item);
     });
     content.append(meta);
@@ -165,7 +242,7 @@
       job.status,
       `${job.id} · ${job.process} · ${formatDate(job.started_at)}${job.completed_at ? ` – ${formatDate(job.completed_at)}` : ""}${job.error ? ` · ${job.error}` : ""}`,
     )));
-    content.append(section("Agent jobs", jobs));
+    content.append(section("Agent jobs", jobs, "No agent jobs are recorded for this run."));
 
     const findings = node("div", "item-list");
     (data.findings || []).forEach((finding) => {
@@ -181,7 +258,7 @@
       if (finding.evidence?.length) item.append(node("div", "subline", `Evidence references: ${finding.evidence.join(", ")}`));
       findings.append(item);
     });
-    content.append(section(`Findings (${(data.findings || []).length})`, findings));
+    content.append(section(`Findings (${(data.findings || []).length})`, findings, "No findings have been recorded for this run."));
 
     const evidence = node("div", "item-list");
     (data.evidence || []).forEach((item) => evidence.append(card(
@@ -189,7 +266,7 @@
       "",
       `${formatDate(item.created_at)}${item.metadata?.content_type ? ` · ${item.metadata.content_type}` : ""}`,
     )));
-    content.append(section(`Evidence index (${(data.evidence || []).length} latest)`, evidence));
+    content.append(section(`Evidence index (${(data.evidence || []).length} latest)`, evidence, "No evidence metadata is available for this run."));
 
     const timeline = node("div", "timeline");
     (data.audit_events || []).forEach((event) => {
@@ -200,29 +277,54 @@
       item.append(node("time", "", formatDate(event.created_at)));
       timeline.append(item);
     });
-    content.append(section("Audit history", timeline));
+    content.append(section("Audit history", timeline, "No audit events are available for this run."));
     root.replaceChildren(content);
     renderRuns();
   }
 
   function renderJobs(jobs) {
+    byId("job-count").textContent = `${jobs.length} recent`;
     byId("empty-jobs").hidden = jobs.length > 0;
     jobsBody.replaceChildren(...jobs.map((job) => {
       const row = node("tr");
+      row.dataset.runId = job.run_id;
+      row.tabIndex = 0;
+      row.setAttribute("aria-label", `Open run for ${job.role} job: ${job.task}`);
       const agent = node("td");
       agent.append(node("strong", "", job.role), node("div", "subline", job.id));
       const status = node("td");
       status.append(pill(job.status));
-      row.append(agent, node("td", "", job.task), node("td", "subline", job.run_id), status, node("td", "", formatDate(job.started_at)));
+      const task = node("td", "");
+      task.append(node("strong", "", job.task));
+      const run = node("td", "");
+      run.append(node("span", "run-id", job.run_id));
+      const actionCell = node("td", "");
+      const action = node("button", "table-action");
+      action.type = "button";
+      action.setAttribute("aria-label", `Open run ${job.run_id}`);
+      action.append(node("span", "", "↗"));
+      action.addEventListener("click", (event) => {
+        event.stopPropagation();
+        loadRun(job.run_id);
+      });
+      actionCell.append(action);
+      row.append(agent, task, run, status, node("td", "", formatDate(job.started_at)), actionCell);
       row.addEventListener("click", () => loadRun(job.run_id));
-      row.title = "Open this job's run";
-      row.style.cursor = "pointer";
+      row.addEventListener("keydown", (event) => {
+        if (event.target === row && (event.key === "Enter" || event.key === " ")) {
+          event.preventDefault();
+          loadRun(job.run_id);
+        }
+      });
       return row;
     }));
   }
 
   async function refreshOverview() {
-    if (!state.token) return;
+    if (!state.token || state.refreshing) return;
+    state.refreshing = true;
+    byId("refresh-button").disabled = true;
+    byId("refresh-button").setAttribute("aria-busy", "true");
     try {
       const data = await request("/control/dashboard");
       state.overview = data;
@@ -232,9 +334,12 @@
       byId("last-updated").textContent = `Updated ${new Date().toLocaleTimeString()}`;
       overviewError.hidden = true;
       if (state.selectedRun) {
-        const stillExists = data.runs.some((run) => run.id === state.selectedRun);
+        const stillExists = (data.runs || []).some((run) => run.id === state.selectedRun);
         if (stillExists) await loadRun(state.selectedRun, false);
-        else state.selectedRun = null;
+        else {
+          state.selectedRun = null;
+          renderEmptyRun();
+        }
       }
     } catch (error) {
       if (error.status === 401) showLocked("Admin token rejected. Check GATEWAY_ADMIN_TOKEN and try again.");
@@ -242,19 +347,38 @@
         overviewError.textContent = error.message;
         overviewError.hidden = false;
       }
+    } finally {
+      state.refreshing = false;
+      byId("refresh-button").disabled = !state.token;
+      byId("refresh-button").removeAttribute("aria-busy");
     }
   }
 
   async function loadRun(runId, markSelected = true) {
     if (markSelected) state.selectedRun = runId;
+    overviewError.hidden = true;
     try {
       const data = await request(`/control/dashboard/runs/${encodeURIComponent(runId)}`);
       renderRun(data);
       if (markSelected) byId("run-detail").scrollIntoView({ behavior: "smooth", block: "start" });
     } catch (error) {
+      if (error.status === 401) {
+        showLocked("Admin token rejected. Check GATEWAY_ADMIN_TOKEN and try again.");
+        return;
+      }
       overviewError.textContent = error.message;
       overviewError.hidden = false;
     }
+  }
+
+  function renderEmptyRun() {
+    const empty = node("div", "empty-state");
+    empty.append(
+      node("span", "empty-icon", "↗"),
+      node("h2", "", "Select a run to inspect"),
+      node("p", "", "Run details include agent jobs, findings, evidence metadata, and the audit timeline."),
+    );
+    byId("run-detail").replaceChildren(empty);
   }
 
   byId("login-form").addEventListener("submit", async (event) => {
@@ -263,13 +387,15 @@
     if (!token) return;
     state.token = token;
     loginError.hidden = true;
+    const submit = byId("login-form").querySelector('button[type="submit"]');
+    submit.disabled = true;
     try {
       const data = await request("/control/dashboard");
       state.overview = data;
       loginPanel.hidden = true;
       dashboard.hidden = false;
       byId("connection-state").classList.add("online");
-      byId("connection-state").lastChild.textContent = "Unlocked";
+      byId("connection-label").textContent = "Connected";
       byId("refresh-button").disabled = false;
       byId("logout-button").hidden = false;
       renderSummary(data);
@@ -278,6 +404,8 @@
       byId("last-updated").textContent = `Updated ${new Date().toLocaleTimeString()}`;
     } catch (error) {
       showLocked(error.status === 401 ? "Admin token rejected. Check GATEWAY_ADMIN_TOKEN and try again." : error.message);
+    } finally {
+      submit.disabled = false;
     }
   });
 
@@ -285,5 +413,15 @@
   byId("logout-button").addEventListener("click", () => showLocked());
   byId("run-search").addEventListener("input", renderRuns);
   byId("status-filter").addEventListener("change", renderRuns);
+  document.querySelectorAll(".nav-link").forEach((link) => {
+    link.addEventListener("click", () => {
+      document.querySelectorAll(".nav-link").forEach((item) => {
+        item.classList.remove("active");
+        item.removeAttribute("aria-current");
+      });
+      link.classList.add("active");
+      link.setAttribute("aria-current", "page");
+    });
+  });
   window.setInterval(refreshOverview, 30000);
 })();

@@ -12,7 +12,7 @@ os.environ.setdefault("DATABASE_URL", "postgresql://test:test@localhost/test")
 os.environ.setdefault("GATEWAY_ADMIN_TOKEN", "test")
 os.environ.setdefault("AGENT_DISPATCH_TOKEN", "test")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "gateway"))
-from app import admin, app, dashboard, dashboard_overview, dashboard_run
+from app import admin, app, dashboard, dashboard_findings, dashboard_overview, dashboard_run
 
 
 class DashboardTests(unittest.TestCase):
@@ -32,7 +32,8 @@ class DashboardTests(unittest.TestCase):
             "login-panel", "dashboard", "summary-cards", "status-chart", "queue-overview",
             "runs-section", "runs-body", "archive-filter", "category-filter", "agents-section",
             "jobs-body", "templates-section", "template-form", "template-list",
-            "run-detail", "control-notice",
+            "findings-section", "finding-search", "finding-status-filter", "findings-body",
+            "findings-prev", "findings-next", "run-detail", "control-notice",
         ):
             self.assertIn(f'id="{element_id}"', response.text)
 
@@ -71,6 +72,33 @@ class DashboardTests(unittest.TestCase):
         data = {"runs": [], "run_statuses": [], "recent_agent_jobs": []}
         with patch("app.db.dashboard_overview", return_value=data):
             self.assertEqual(dashboard_overview(), data)
+
+    def test_findings_api_requires_admin_token(self):
+        response = TestClient(app).get("/control/dashboard/findings")
+        self.assertEqual(response.status_code, 401)
+
+    def test_findings_api_validates_status(self):
+        response = TestClient(app).get(
+            "/control/dashboard/findings?status=unknown",
+            headers={"Authorization": "Bearer test"},
+        )
+        self.assertEqual(response.status_code, 400)
+
+    def test_findings_api_returns_filtered_page(self):
+        data = {"findings": [{"id": "finding-1"}], "total": 1, "limit": 10, "offset": 0}
+        with patch("app.db.dashboard_findings", return_value=data) as get_findings:
+            response = TestClient(app).get(
+                "/control/dashboard/findings?status=validated&q=csrf&limit=10",
+                headers={"Authorization": "Bearer test"},
+            )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), data)
+        get_findings.assert_called_once_with("validated", "csrf", 10, 0)
+
+    def test_findings_route_returns_gateway_data(self):
+        data = {"findings": [], "total": 0, "limit": 25, "offset": 0}
+        with patch("app.db.dashboard_findings", return_value=data):
+            self.assertEqual(dashboard_findings(None, "", 25, 0), data)
 
     def test_run_detail_rejects_malformed_and_unknown_ids(self):
         with self.assertRaises(HTTPException) as malformed:

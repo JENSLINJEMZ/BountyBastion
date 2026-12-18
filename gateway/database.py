@@ -212,6 +212,45 @@ def dashboard_overview(limit: int = 100) -> dict:
     }
 
 
+def dashboard_findings(
+    status: str | None = None,
+    search: str | None = None,
+    limit: int = 25,
+    offset: int = 0,
+) -> dict:
+    conditions = []
+    params = []
+    if status:
+        conditions.append("f.status=%s")
+        params.append(status)
+    if search:
+        conditions.append(
+            "(f.title ILIKE %s OR f.asset ILIKE %s OR r.handle ILIKE %s OR f.run_id ILIKE %s)"
+        )
+        params.extend([f"%{search}%"] * 4)
+    where = f" WHERE {' AND '.join(conditions)}" if conditions else ""
+    joins = " FROM findings f JOIN runs r ON r.id=f.run_id"
+    with connection() as conn:
+        total = conn.execute(
+            f"SELECT count(*) AS count{joins}{where}", params
+        ).fetchone()["count"]
+        rows = conn.execute(
+            f"""SELECT f.id,f.run_id,r.handle AS run_handle,r.platform,
+                       r.status AS run_status,r.category,r.archived_at,
+                       f.title,f.asset,f.source_role,f.status,f.confidence,
+                       f.created_at,f.updated_at
+                {joins}{where}
+                ORDER BY f.created_at DESC,f.id DESC LIMIT %s OFFSET %s""",
+            [*params, limit, offset],
+        ).fetchall()
+    return {
+        "findings": [_clean(row) for row in rows],
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+    }
+
+
 def dashboard_run(run_id: str) -> dict | None:
     with connection() as conn:
         run = conn.execute(

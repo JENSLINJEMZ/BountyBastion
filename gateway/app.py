@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import httpx
-from fastapi import Body, Depends, FastAPI, HTTPException, Request
+from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 from psycopg.types.json import Jsonb
 from starlette.staticfiles import StaticFiles
@@ -28,6 +28,7 @@ ADMIN_TOKEN = os.environ["GATEWAY_ADMIN_TOKEN"]
 DISPATCH_TOKEN = os.environ["AGENT_DISPATCH_TOKEN"]
 THRESHOLD = max(0.85, float(os.environ.get("VALIDATION_THRESHOLD", "0.85")))
 RUN_CATEGORIES = {"bug_bounty", "owned_lab", "internal_review"}
+FINDING_STATUSES = {"pending", "validated", "needs_review"}
 
 
 @asynccontextmanager
@@ -203,6 +204,18 @@ def dashboard():
 @app.get("/control/dashboard", dependencies=[Depends(admin)])
 def dashboard_overview():
     return db.dashboard_overview()
+
+
+@app.get("/control/dashboard/findings", dependencies=[Depends(admin)])
+def dashboard_findings(
+    status: str | None = Query(default=None),
+    q: str = Query(default="", max_length=120),
+    limit: int = Query(default=25, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+):
+    if status is not None and status not in FINDING_STATUSES:
+        raise HTTPException(400, "invalid finding status")
+    return db.dashboard_findings(status, q.strip() or None, limit, offset)
 
 
 @app.get("/control/dashboard/runs/{run_id}", dependencies=[Depends(admin)])

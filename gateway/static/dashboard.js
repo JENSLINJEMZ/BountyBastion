@@ -1,7 +1,15 @@
 "use strict";
 
 (() => {
-  const state = { token: "", overview: null, selectedRun: null, refreshing: false };
+  const state = {
+    token: "",
+    overview: null,
+    selectedRun: null,
+    refreshing: false,
+    activeSection: "overview",
+    findingsOffset: 0,
+    findingsLimit: 25,
+  };
   const byId = (id) => document.getElementById(id);
   const loginPanel = byId("login-panel");
   const dashboard = byId("dashboard");
@@ -107,6 +115,8 @@
     state.token = "";
     state.overview = null;
     state.selectedRun = null;
+    state.findingsOffset = 0;
+    byId("findings-body").replaceChildren();
     byId("admin-token").value = "";
     dashboard.hidden = true;
     loginPanel.hidden = false;
@@ -560,6 +570,79 @@
     }));
   }
 
+  function renderFindings(data) {
+    const findings = data.findings || [];
+    const total = Number(data.total || 0);
+    const limit = Number(data.limit || state.findingsLimit);
+    const offset = Number(data.offset || 0);
+    const body = byId("findings-body");
+    body.replaceChildren(...findings.map((finding) => {
+      const row = node("tr");
+      const title = node("td");
+      title.append(
+        node("strong", "", finding.title),
+        node("div", "subline", finding.asset),
+        node("div", "subline", `${finding.source_role} · ${finding.id}`),
+      );
+      const run = node("td");
+      run.append(
+        node("strong", "", `${finding.run_handle} · ${finding.platform}`),
+        node("div", "subline", finding.run_id),
+      );
+      if (finding.archived_at) run.append(node("div", "subline", "Archived run"));
+      const status = node("td");
+      status.append(pill(finding.status));
+      const confidence = typeof finding.confidence === "number"
+        ? `${Math.round(finding.confidence * 100)}%`
+        : "—";
+      const action = controlButton("Open run", "secondary", () => loadRun(finding.run_id));
+      const actionCell = node("td");
+      actionCell.append(action);
+      row.append(
+        title,
+        run,
+        status,
+        node("td", "", confidence),
+        node("td", "", formatDate(finding.updated_at)),
+        actionCell,
+      );
+      return row;
+    }));
+    byId("findings-count").textContent = `${total} total`;
+    byId("nav-findings-count").textContent = total;
+    byId("empty-findings").hidden = findings.length > 0;
+    byId("findings-page-label").textContent = total
+      ? `${offset + 1}–${Math.min(offset + limit, total)} of ${total} findings`
+      : "No findings";
+    byId("findings-prev").disabled = offset <= 0;
+    byId("findings-next").disabled = offset + limit >= total;
+  }
+
+  async function loadFindings(offset = state.findingsOffset) {
+    if (!state.token) return;
+    state.findingsOffset = Math.max(0, offset);
+    const params = new URLSearchParams({
+      limit: String(state.findingsLimit),
+      offset: String(state.findingsOffset),
+    });
+    const query = byId("finding-search").value.trim();
+    const status = byId("finding-status-filter").value;
+    if (query) params.set("q", query);
+    if (status) params.set("status", status);
+    byId("findings-error").hidden = true;
+    try {
+      const data = await request(`/control/dashboard/findings?${params}`);
+      renderFindings(data);
+    } catch (error) {
+      if (error.status === 401) {
+        showLocked("Admin token rejected. Check GATEWAY_ADMIN_TOKEN and try again.");
+        return;
+      }
+      byId("findings-error").textContent = error.message;
+      byId("findings-error").hidden = false;
+    }
+  }
+
   async function refreshOverview() {
     if (!state.token || state.refreshing) return;
     state.refreshing = true;
@@ -580,6 +663,9 @@
           state.selectedRun = null;
           renderEmptyRun();
         }
+      }
+      if (state.activeSection === "findings-section") {
+        await loadFindings(state.findingsOffset);
       }
     } catch (error) {
       if (error.status === 401) showLocked("Admin token rejected. Check GATEWAY_ADMIN_TOKEN and try again.");
@@ -668,6 +754,7 @@
       renderRuns();
       renderJobs(data.recent_agent_jobs || []);
       byId("last-updated").textContent = `Updated ${new Date().toLocaleTimeString()}`;
+      await loadFindings(0);
     } catch (error) {
       showLocked(error.status === 401 ? "Admin token rejected. Check GATEWAY_ADMIN_TOKEN and try again." : error.message);
     } finally {
@@ -682,6 +769,18 @@
   byId("archive-filter").addEventListener("change", renderRuns);
   byId("category-filter").addEventListener("change", renderRuns);
   byId("template-form").addEventListener("submit", createTemplate);
+  let findingSearchTimer;
+  byId("finding-search").addEventListener("input", () => {
+    window.clearTimeout(findingSearchTimer);
+    findingSearchTimer = window.setTimeout(() => loadFindings(0), 250);
+  });
+  byId("finding-status-filter").addEventListener("change", () => loadFindings(0));
+  byId("findings-prev").addEventListener("click", () => {
+    loadFindings(state.findingsOffset - state.findingsLimit);
+  });
+  byId("findings-next").addEventListener("click", () => {
+    loadFindings(state.findingsOffset + state.findingsLimit);
+  });
   document.querySelectorAll(".nav-link").forEach((link) => {
     link.addEventListener("click", () => {
       document.querySelectorAll(".nav-link").forEach((item) => {
@@ -690,6 +789,10 @@
       });
       link.classList.add("active");
       link.setAttribute("aria-current", "page");
+      state.activeSection = link.getAttribute("href").slice(1);
+      if (state.activeSection === "findings-section") {
+        loadFindings(state.findingsOffset);
+      }
     });
   });
   window.setInterval(refreshOverview, 30000);

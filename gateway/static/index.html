@@ -4,15 +4,15 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
-  <title>BountyBastion Operations</title>
+  <title>BountyBastion Web Console</title>
   <link rel="icon" type="image/svg+xml" href="/dashboard-assets/favicon.svg">
   <link rel="stylesheet" href="/dashboard-assets/dashboard.css">
 </head>
 <body>
   <header class="topbar">
-    <a class="brand" href="/dashboard" aria-label="BountyBastion Operations home">
+    <a class="brand" href="/dashboard" aria-label="BountyBastion Web Console home">
       <span class="brand-mark" aria-hidden="true">B</span>
-      <span>BountyBastion <small>OPERATIONS</small></span>
+      <span>BountyBastion <small>WEB CONSOLE</small></span>
     </a>
     <div class="top-actions">
       <span class="environment-tag"><span class="environment-dot"></span> PRIVATE CONSOLE</span>
@@ -49,6 +49,7 @@
         <nav class="side-nav">
           <a class="nav-link active" href="#overview" aria-current="page"><span class="nav-icon">◫</span> Overview</a>
           <a class="nav-link" href="#runs-section"><span class="nav-icon">◷</span> Runs <span id="nav-run-count" class="nav-count">0</span></a>
+          <a class="nav-link" href="#findings-section"><span class="nav-icon">✓</span> Findings <span id="nav-findings-count" class="nav-count">0</span></a>
           <a class="nav-link" href="#templates-section"><span class="nav-icon">▤</span> Templates</a>
           <a class="nav-link" href="#agents-section"><span class="nav-icon">⌘</span> Agent jobs</a>
           <a class="nav-link" href="#run-detail"><span class="nav-icon">◎</span> Run details</a>
@@ -145,6 +146,42 @@
           </form>
           <div id="template-list" class="template-list"></div>
           <p id="empty-templates" class="empty" hidden>No engagement templates are available.</p>
+        </section>
+
+        <section id="findings-section" class="panel findings-panel">
+          <div class="panel-heading">
+            <div><div class="eyebrow">CROSS-RUN REVIEW</div><h2>Findings</h2><p class="panel-subtitle">Search candidate and validated findings across every engagement. Open the parent run for evidence and validation details.</p></div>
+            <span id="findings-count" class="count">—</span>
+          </div>
+          <div class="filters">
+            <label class="search-control">
+              <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.7" cy="8.7" r="5.6"/><path d="m13 13 4 4"/></svg>
+              <input id="finding-search" type="search" maxlength="120" placeholder="Search finding, asset, run, or ID" aria-label="Search findings">
+            </label>
+            <label class="select-control"><span class="visually-hidden">Filter findings by status</span>
+              <select id="finding-status-filter" aria-label="Filter findings by status">
+                <option value="">All finding statuses</option>
+                <option value="pending">Pending</option>
+                <option value="validated">Validated</option>
+                <option value="needs_review">Needs review</option>
+              </select>
+            </label>
+          </div>
+          <div id="findings-error" class="error" role="alert" hidden></div>
+          <div class="table-scroll">
+            <table>
+              <thead><tr><th scope="col">FINDING</th><th scope="col">RUN</th><th scope="col">STATUS</th><th scope="col">CONFIDENCE</th><th scope="col">UPDATED</th><th scope="col"><span class="visually-hidden">Open run</span></th></tr></thead>
+              <tbody id="findings-body"></tbody>
+            </table>
+          </div>
+          <p id="empty-findings" class="empty" hidden>No findings match this search.</p>
+          <div class="table-pagination">
+            <span id="findings-page-label" class="subline">No findings loaded</span>
+            <div class="table-page-controls">
+              <button id="findings-prev" class="button secondary" type="button" disabled>Previous</button>
+              <button id="findings-next" class="button secondary" type="button" disabled>Next</button>
+            </div>
+          </div>
         </section>
 
         <section id="agents-section" class="panel jobs-panel">

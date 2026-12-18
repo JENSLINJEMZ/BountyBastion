@@ -56,7 +56,7 @@
         <div class="sidebar-label">GUARDRAILS</div>
         <div class="guardrail-card">
           <span class="guardrail-icon" aria-hidden="true">✓</span>
-          <strong>Read-only view</strong>
+          <strong>Operator controls</strong>
           <p>Approvals and report submissions remain in Telegram.</p>
         </div>
         <div class="sidebar-footer"><span class="environment-dot"></span> Gateway protected</div>
@@ -102,6 +102,13 @@
               <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.7" cy="8.7" r="5.6"/><path d="m13 13 4 4"/></svg>
               <input id="run-search" type="search" placeholder="Search programs, platform, or run ID" aria-label="Search runs">
             </label>
+            <label class="select-control"><span class="visually-hidden">Filter archived runs</span>
+              <select id="archive-filter" aria-label="Filter archived runs">
+                <option value="active">Active records</option>
+                <option value="archived">Archived</option>
+                <option value="all">All records</option>
+              </select>
+            </label>
             <label class="select-control"><span class="visually-hidden">Filter by run status</span>
               <select id="status-filter" aria-label="Filter by run status"><option value="">All statuses</option></select>
             </label>
@@ -129,6 +136,7 @@
           <p id="empty-jobs" class="empty" hidden>No agent jobs recorded yet.</p>
         </section>
 
+        <div id="control-notice" class="control-notice" role="status" hidden></div>
         <section id="run-detail" class="panel detail-panel" aria-live="polite">
           <div class="empty-state">
             <span class="empty-icon" aria-hidden="true">↗</span>
@@ -136,7 +144,7 @@
             <p>Run details include agent jobs, findings, evidence metadata, and the audit timeline.</p>
           </div>
         </section>
-        <footer><span>BountyBastion Operations</span><span>Read-only dashboard · Refreshes every 30 seconds · Approval remains in Telegram</span></footer>
+        <footer><span>BountyBastion Operations</span><span>Audited run controls · Refreshes every 30 seconds · Approval remains in Telegram</span></footer>
       </div>
     </section>
   </main>

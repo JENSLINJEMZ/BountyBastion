@@ -119,9 +119,13 @@ def _require_run(run_id: str, allowed_roles: set[str]) -> tuple[dict, Scope]:
     run = db.get_run(run_id)
     if not run:
         raise ValueError("unknown run")
-    expected_status = "validating" if role == "validator" else "testing"
-    if run["status"] != expected_status:
-        raise ValueError(f"run is not in {expected_status} state")
+    allowed_statuses = (
+        {"validating"}
+        if role == "validator"
+        else {"testing", "pause_requested", "cancel_requested"}
+    )
+    if run["status"] not in allowed_statuses:
+        raise ValueError(f"run is not in an allowed state for {role}")
     return run, Scope.load(run["scope_path"])
 
 

@@ -155,6 +155,69 @@
     },
     {
       "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "b-paused",
+              "leftValue": "={{ $json.status }}",
+              "rightValue": "paused",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            },
+            {
+              "id": "b-cancelled",
+              "leftValue": "={{ $json.status }}",
+              "rightValue": "cancelled",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "or"
+        }
+      },
+      "id": "b-if-stopped",
+      "name": "Run Paused or Cancelled?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        290,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "={{ $('Read Dispatch Input').item.json.chat_id }}",
+        "text": "={{ $json.status === 'paused' ? 'Run ' + $('Read Dispatch Input').item.json.run_id + ' is paused. Release the hold in the dashboard, then send /dispatch ' + $('Read Dispatch Input').item.json.run_id + ' to resume.' : 'Run ' + $('Read Dispatch Input').item.json.run_id + ' was cancelled. No collection or validation was started.' }}",
+        "additionalFields": {}
+      },
+      "id": "b-notify-stopped",
+      "name": "Notify Run Paused or Cancelled",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        520,
+        -170
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "sgJWRrLeu6vkdqZB",
+          "name": "Telegram account"
+        }
+      }
+    },
+    {
+      "parameters": {
         "method": "POST",
         "url": "http://n8n:5678/webhook/bug-bounty-collect",
         "sendBody": true,
@@ -262,6 +325,24 @@
     },
     "Run Specialists Sequentially + Lateral Review": {
       "main": [
+        [
+          {
+            "node": "Run Paused or Cancelled?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run Paused or Cancelled?": {
+      "main": [
+        [
+          {
+            "node": "Notify Run Paused or Cancelled",
+            "type": "main",
+            "index": 0
+          }
+        ],
         [
           {
             "node": "Trigger Collection and Validation Gate",

@@ -28,10 +28,13 @@ class DashboardTests(unittest.TestCase):
         response = client.get("/dashboard")
         self.assertEqual(response.status_code, 200)
         self.assertIn("BountyBastion Operations", response.text)
-        for element_id in ("login-panel", "dashboard", "summary-cards", "runs-body", "jobs-body"):
+        for element_id in (
+            "login-panel", "dashboard", "summary-cards", "status-chart", "queue-overview",
+            "runs-section", "runs-body", "agents-section", "jobs-body", "run-detail",
+        ):
             self.assertIn(f'id="{element_id}"', response.text)
 
-        for asset in ("dashboard.css", "dashboard.js"):
+        for asset in ("dashboard.css", "dashboard.js", "favicon.svg"):
             with self.subTest(asset=asset):
                 asset_response = client.get(f"/dashboard-assets/{asset}")
                 self.assertEqual(asset_response.status_code, 200)

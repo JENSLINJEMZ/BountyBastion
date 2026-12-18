@@ -275,8 +275,11 @@ Taxonomy values are not invented. The reporter emits known weakness/VRT identifi
 The read-only dashboard is available at `http://127.0.0.1:8000/dashboard` after
 the gateway is running. Unlock it with `GATEWAY_ADMIN_TOKEN` from your private
 `.env` file. The token stays in the open browser tab and is not saved. The
-dashboard shows recent runs, agent jobs, findings, evidence metadata, and run
-audit history; approval and submission still require Telegram.
+dashboard provides run and finding metrics, a run-status breakdown, recent agent
+queue health, searchable and filterable runs, and detailed run views for
+workstreams, jobs, findings, evidence metadata, and audit history. The layout
+supports narrow screens and keyboard navigation. Dashboard assets are served
+locally; approval and submission still require Telegram.
 
 The gateway dashboard port is bound to the host loopback interface only. To
 view it from another machine, create an SSH tunnel to the Docker host:

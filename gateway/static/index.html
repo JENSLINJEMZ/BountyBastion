@@ -49,6 +49,7 @@
         <nav class="side-nav">
           <a class="nav-link active" href="#overview" aria-current="page"><span class="nav-icon">◫</span> Overview</a>
           <a class="nav-link" href="#runs-section"><span class="nav-icon">◷</span> Runs <span id="nav-run-count" class="nav-count">0</span></a>
+          <a class="nav-link" href="#templates-section"><span class="nav-icon">▤</span> Templates</a>
           <a class="nav-link" href="#agents-section"><span class="nav-icon">⌘</span> Agent jobs</a>
           <a class="nav-link" href="#run-detail"><span class="nav-icon">◎</span> Run details</a>
         </nav>
@@ -109,6 +110,9 @@
                 <option value="all">All records</option>
               </select>
             </label>
+            <label class="select-control"><span class="visually-hidden">Filter by engagement category</span>
+              <select id="category-filter" aria-label="Filter by engagement category"><option value="">All categories</option></select>
+            </label>
             <label class="select-control"><span class="visually-hidden">Filter by run status</span>
               <select id="status-filter" aria-label="Filter by run status"><option value="">All statuses</option></select>
             </label>
@@ -120,6 +124,27 @@
             </table>
           </div>
           <p id="empty-runs" class="empty" hidden>No runs match this filter. Try adjusting your search.</p>
+        </section>
+
+        <section id="templates-section" class="panel templates-panel">
+          <div class="panel-heading">
+            <div><div class="eyebrow">REPEATABLE ENGAGEMENTS</div><h2>Run templates</h2><p class="panel-subtitle">Metadata presets only; templates never alter scope or agent behavior.</p></div>
+            <span id="template-count" class="count"></span>
+          </div>
+          <form id="template-form" class="template-form">
+            <label>Template name<input id="template-name" maxlength="80" required placeholder="e.g. Internal staging review"></label>
+            <label>Category
+              <select id="template-category" required>
+                <option value="bug_bounty">Bug bounty</option>
+                <option value="owned_lab">Owned lab</option>
+                <option value="internal_review">Internal review</option>
+              </select>
+            </label>
+            <label class="template-description">Description<input id="template-description" maxlength="500" placeholder="Optional operator-facing notes"></label>
+            <button class="button primary" type="submit">Create template</button>
+          </form>
+          <div id="template-list" class="template-list"></div>
+          <p id="empty-templates" class="empty" hidden>No engagement templates are available.</p>
         </section>
 
         <section id="agents-section" class="panel jobs-panel">

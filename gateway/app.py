@@ -27,6 +27,7 @@ from scope import Scope, ScopeError
 ADMIN_TOKEN = os.environ["GATEWAY_ADMIN_TOKEN"]
 DISPATCH_TOKEN = os.environ["AGENT_DISPATCH_TOKEN"]
 THRESHOLD = max(0.85, float(os.environ.get("VALIDATION_THRESHOLD", "0.85")))
+RUN_CATEGORIES = {"bug_bounty", "owned_lab", "internal_review"}
 
 
 @asynccontextmanager
@@ -214,6 +215,68 @@ def dashboard_run(run_id: str):
     return result
 
 
+@app.post("/control/templates", dependencies=[Depends(admin)])
+def create_engagement_template(body: dict = Body(...)):
+    name = body.get("name")
+    category = body.get("category")
+    description = body.get("description", "")
+    if not isinstance(name, str) or not name.strip() or len(name.strip()) > 80:
+        raise HTTPException(400, "template name must contain 1 to 80 characters")
+    if not isinstance(category, str) or category not in RUN_CATEGORIES:
+        raise HTTPException(400, "invalid engagement category")
+    if not isinstance(description, str) or len(description) > 500:
+        raise HTTPException(400, "template description must be at most 500 characters")
+    template = db.create_engagement_template(name.strip(), category, description.strip())
+    if not template:
+        raise HTTPException(409, "a template with that name already exists")
+    return template
+
+
+@app.delete("/control/templates/{template_id}", dependencies=[Depends(admin)])
+def delete_engagement_template(template_id: str):
+    if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{1,39}", template_id):
+        raise HTTPException(404, "template not found")
+    if not db.delete_engagement_template(template_id):
+        raise HTTPException(409, "built-in or in-use templates cannot be deleted")
+    return {"template_id": template_id, "deleted": True}
+
+
+@app.post("/control/runs/{run_id}/relations", dependencies=[Depends(admin)])
+def add_run_relation(run_id: str, body: dict = Body(...)):
+    run_or_404(run_id)
+    related_run_id = str(body.get("related_run_id", ""))
+    if not re.fullmatch(r"[0-9a-f-]{36}", related_run_id):
+        raise HTTPException(400, "invalid related run ID")
+    if related_run_id == run_id:
+        raise HTTPException(400, "a run cannot be related to itself")
+    run_or_404(related_run_id)
+    relation_type = body.get("relation_type")
+    if relation_type not in ("related_to", "follow_up_of"):
+        raise HTTPException(400, "invalid relation type")
+    try:
+        created = db.add_run_relation(run_id, related_run_id, relation_type)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {
+        "run_id": run_id,
+        "related_run_id": related_run_id,
+        "relation_type": relation_type,
+        "created": created,
+    }
+
+
+@app.delete("/control/runs/{run_id}/relations/{related_run_id}", dependencies=[Depends(admin)])
+def remove_run_relation(run_id: str, related_run_id: str, relation_type: str):
+    run_or_404(run_id)
+    run_or_404(related_run_id)
+    if relation_type not in ("related_to", "follow_up_of"):
+        raise HTTPException(400, "invalid relation type")
+    removed = db.remove_run_relation(run_id, related_run_id, relation_type)
+    if not removed:
+        raise HTTPException(404, "run relation not found")
+    return {"run_id": run_id, "related_run_id": related_run_id, "removed": True}
+
+
 @app.post("/control/runs/{run_id}/pause", dependencies=[Depends(admin)])
 async def pause_run(run_id: str):
     run_or_404(run_id)
@@ -266,12 +329,23 @@ def restore_run(run_id: str):
 async def create_run(request: Request, body: dict = Body(...)):
     program_url = str(body.get("program_url", ""))
     chat_id = str(body.get("chat_id", ""))
+    template_id = body.get("template_id")
     if not chat_id or len(chat_id) > 100:
         raise HTTPException(400, "invalid chat ID")
+    if template_id is not None and (
+        not isinstance(template_id, str)
+        or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{1,39}", template_id)
+    ):
+        raise HTTPException(400, "invalid template ID")
+    if template_id and not db.get_engagement_template(template_id):
+        raise HTTPException(400, "unknown engagement template")
     parsed, rules = await fetch_scope(program_url, request.headers.get("X-Platform-Authorization"))
     run_id = str(uuid.uuid4())
     scope_path = write_scope(run_id, parsed, rules)
-    run = db.create_run({"id": run_id, **parsed, "scope_path": scope_path, "chat_id": chat_id})
+    run = db.create_run({
+        "id": run_id, **parsed, "scope_path": scope_path, "chat_id": chat_id,
+        "template_id": template_id,
+    })
     return {"run_id": run_id, "platform": run["platform"], "chat_id": chat_id, "scope_count": sum(r["in_scope"] for r in rules), "scope_path": scope_path}
 
 

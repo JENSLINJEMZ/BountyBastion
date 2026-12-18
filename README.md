@@ -16,6 +16,7 @@ BountyBastion is a self-hosted, multi-agent bug-bounty automation platform. It a
 - **Human approval:** nothing is submitted to a bounty platform without an explicit Telegram approval from the originating allowlisted chat.
 - **Telegram operations:** `/listagents` lists recent agent jobs; `/status AGENT_JOB_ID` shows the job role, task, process, and lifecycle; `/report AGENT_JOB_ID` sends the persisted report after the job and validation/report pipeline complete.
 - **Operations dashboard:** an admin-token-protected view of runs, agent jobs, findings, evidence metadata, and audit history, refreshed every 30 seconds. Operators can pause or cancel at specialist boundaries and archive terminal runs.
+- **Engagement organization:** categorize runs, create metadata-only templates, and link related or follow-up engagements from the dashboard.
 - **Controlled resume:** releasing a pause only returns a run to `ready`; an allowlisted operator must explicitly send `/dispatch RUN_ID` again. Completed specialist workstreams are not repeated.
 - **Run history:** agent job IDs, role/task, process endpoint, start/end timestamps, status, and failure type are persisted in Postgres.
 - **Secret isolation:** NVIDIA keys stay in `.env`; platform and test-account credentials stay in n8n's encrypted credential vault.
@@ -117,6 +118,16 @@ docker compose exec -T postgres psql -U bounty -d bounty \
 
 New databases include `archived_at` in `db/init.sql`.
 
+For an existing database adding engagement categories, templates, and run
+relationships, apply:
+
+```bash
+docker compose exec -T postgres psql -U bounty -d bounty \
+  < db/migrations/005_engagement_metadata.sql
+```
+
+New databases include these tables and columns in `db/init.sql`.
+
 ### 3. Build and start the stack
 
 ```bash
@@ -200,7 +211,7 @@ In the configured allowlisted chat:
 | Command | Purpose |
 |---|---|
 | `/help` | Show available bot commands |
-| `/target PROGRAM_URL` | Fetch and store the program's authoritative scope |
+| `/target PROGRAM_URL [TEMPLATE_ID]` | Fetch and store authoritative scope, optionally applying a dashboard template |
 | `/dispatch RUN_ID` | Confirm policy review and start or resume the run using the vaulted test accounts |
 | `/listagents` | List recent agent jobs and their IDs |
 | `/status AGENT_JOB_ID` | Show a job's role, task, process endpoint, status, and timestamps |
@@ -238,6 +249,13 @@ Examples use placeholders only:
 ```text
 /target https://hackerone.com/PROGRAM_HANDLE
 ```
+
+The optional `TEMPLATE_ID` is available in the Operations dashboard. Built-in
+templates are `standard-web`, `owned-lab`, and `internal-review`; custom
+templates receive an ID when created. Templates set only the run's category
+and organizational metadata. They do not change target scope, planning,
+dispatch, or approval requirements. Without an explicit template, bounty
+programs use `standard-web` and allowlisted lab runs use `owned-lab`.
 
 Bugcrowd engagement URLs and Intigriti researcher program URLs are also accepted. For an allowlisted lab:
 
@@ -293,6 +311,10 @@ workstreams, jobs, findings, evidence metadata, and audit history. The layout
 supports narrow screens and keyboard navigation. Dashboard assets are served
 locally; run controls are audited, and approval and submission still require
 Telegram. Pause/cancel requests wait for the in-flight specialist to finish.
+Use **Run templates** to add metadata-only category presets. Open a run's
+details to link another run as related or as a follow-up; follow-up links are
+directional and cycles are rejected. Built-in templates and templates already
+used by runs cannot be deleted.
 
 The gateway dashboard port is bound to the host loopback interface only. To
 view it from another machine, create an SSH tunnel to the Docker host:

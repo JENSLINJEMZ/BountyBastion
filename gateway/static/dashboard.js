@@ -9,6 +9,11 @@
   const overviewError = byId("overview-error");
   const runsBody = byId("runs-body");
   const jobsBody = byId("jobs-body");
+  const CATEGORY_LABELS = {
+    bug_bounty: "Bug bounty",
+    owned_lab: "Owned lab",
+    internal_review: "Internal review",
+  };
 
   function node(tag, className, text) {
     const element = document.createElement(tag);
@@ -81,9 +86,12 @@
   }
 
   async function request(path, options = {}) {
+    const headers = { Authorization: `Bearer ${state.token}`, Accept: "application/json" };
+    if (options.body !== undefined) headers["Content-Type"] = "application/json";
     const response = await fetch(path, {
       method: options.method || "GET",
-      headers: { Authorization: `Bearer ${state.token}`, Accept: "application/json" },
+      headers,
+      body: options.body === undefined ? undefined : JSON.stringify(options.body),
       cache: "no-store",
     });
     const data = await response.json().catch(() => ({}));
@@ -141,8 +149,20 @@
       select.append(option);
     });
     select.value = statuses.has(current) ? current : "";
+    const categorySelect = byId("category-filter");
+    const currentCategory = categorySelect.value;
+    const categories = [...new Set((data.templates || []).map((template) => template.category))].sort();
+    categorySelect.replaceChildren(node("option", "", "All categories"));
+    categorySelect.firstChild.value = "";
+    categories.forEach((category) => {
+      const option = node("option", "", CATEGORY_LABELS[category] || category);
+      option.value = category;
+      categorySelect.append(option);
+    });
+    categorySelect.value = categories.includes(currentCategory) ? currentCategory : "";
     renderStatusDistribution(statuses);
     renderQueueOverview(data.recent_agent_jobs || [], totals.running_agent_jobs || 0);
+    renderTemplates(data.templates || []);
   }
 
   function renderStatusDistribution(statuses) {
@@ -187,10 +207,12 @@
     const query = byId("run-search").value.trim().toLowerCase();
     const status = byId("status-filter").value;
     const archive = byId("archive-filter").value;
+    const category = byId("category-filter").value;
     const content = `${run.id} ${run.handle} ${run.platform} ${run.status}`.toLowerCase();
     const archived = Boolean(run.archived_at);
     return (!query || content.includes(query)) &&
       (!status || run.status === status) &&
+    (!category || run.category === category) &&
       (archive === "all" || (archive === "archived" ? archived : !archived));
   }
 
@@ -206,6 +228,7 @@
       row.setAttribute("aria-label", `Open run for ${run.handle} on ${run.platform}, status ${statusLabel(run.status)}`);
       const program = node("td");
       program.append(node("div", "program", `${run.handle} · ${run.platform}`), node("div", "subline", run.id));
+      program.append(node("div", "subline", `${CATEGORY_LABELS[run.category] || run.category} · ${templateName(run.template_id)}`));
       const status = node("td");
       status.append(pill(run.status));
       if (run.archived_at) status.append(node("div", "subline", "Archived"));
@@ -297,6 +320,8 @@
     const meta = node("div", "meta-grid");
     [
       ["Status", run.status],
+      ["Category", CATEGORY_LABELS[run.category] || run.category],
+      ["Template", templateName(run.template_id)],
       ["Created", formatDate(run.created_at)],
       ["Updated", formatDate(run.updated_at)],
       ["In-scope assets found", data.assets_count],
@@ -342,6 +367,8 @@
     )));
     content.append(section(`Evidence index (${(data.evidence || []).length} latest)`, evidence, "No evidence metadata is available for this run."));
 
+    content.append(renderRelations(run, data.related_runs || []));
+
     const timeline = node("div", "timeline");
     (data.audit_events || []).forEach((event) => {
       const item = node("div", "event");
@@ -354,6 +381,145 @@
     content.append(section("Audit history", timeline, "No audit events are available for this run."));
     root.replaceChildren(content);
     renderRuns();
+  }
+
+  function templateName(templateId) {
+    const template = (state.overview?.templates || []).find((item) => item.id === templateId);
+    return template ? template.name : (templateId || "Default");
+  }
+
+  function renderTemplates(templates) {
+    const list = byId("template-list");
+    const available = templates || [];
+    byId("template-count").textContent = `${available.length} available`;
+    byId("empty-templates").hidden = available.length > 0;
+    list.replaceChildren(...available.map((template) => {
+      const card = node("article", "template-card");
+      const header = node("div", "template-card-header");
+      header.append(node("strong", "", template.name), pill(template.category));
+      card.append(header, node("code", "template-id", template.id));
+      if (template.description) card.append(node("p", "", template.description));
+      if (!template.built_in) {
+        card.append(controlButton("Delete", "danger", () => deleteTemplate(template.id)));
+      }
+      return card;
+    }));
+  }
+
+  function renderRelations(run, relations) {
+    const list = node("div", "item-list");
+    if (!relations.length) {
+      list.append(node("p", "detail-empty", "No linked engagements."));
+    }
+    relations.forEach((relation) => {
+      const relationName = relation.relation_type === "follow_up_of"
+        ? (relation.source_run_id === run.id ? "Follow-up of" : "Followed by")
+        : "Related to";
+      const item = node("article", "item-card");
+      const header = node("div", "item-card-header");
+      header.append(
+        node("strong", "", `${relationName} · ${relation.other_handle} · ${relation.other_platform}`),
+        pill(relation.other_status),
+      );
+      item.append(header, node("div", "subline", relation.other_run_id));
+      const actions = node("div", "run-controls");
+      actions.append(controlButton("Open run", "secondary", () => loadRun(relation.other_run_id)));
+      actions.append(controlButton("Unlink", "danger", () => removeRelation(
+        relation.source_run_id,
+        relation.target_run_id,
+        relation.relation_type,
+        run.id,
+      )));
+      item.append(actions);
+      list.append(item);
+    });
+
+    const form = node("form", "relation-form");
+    const idLabel = node("label", "", "Related run ID");
+    const idInput = node("input");
+    idInput.required = true;
+    idInput.maxLength = 36;
+    idInput.placeholder = "Paste a run UUID";
+    idInput.setAttribute("aria-label", "Related run ID");
+    idLabel.append(idInput);
+    const typeLabel = node("label", "", "Relationship");
+    const typeSelect = node("select");
+    [["related_to", "Related to"], ["follow_up_of", "Follow-up of"]].forEach(([value, label]) => {
+      const option = node("option", "", label);
+      option.value = value;
+      typeSelect.append(option);
+    });
+    typeSelect.setAttribute("aria-label", "Relationship type");
+    typeLabel.append(typeSelect);
+    const submit = controlButton("Link run", "secondary", () => {});
+    submit.type = "submit";
+    form.append(idLabel, typeLabel, submit);
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      addRelation(run.id, idInput.value.trim(), typeSelect.value);
+    });
+    list.append(form);
+    return section("Related engagements", list, "No linked engagements.");
+  }
+
+  async function addRelation(runId, relatedRunId, relationType) {
+    if (!relatedRunId || relatedRunId === runId) {
+      byId("control-notice").textContent = "Enter a different run ID to create a relationship.";
+      byId("control-notice").hidden = false;
+      return;
+    }
+    await saveRelation(
+      `/control/runs/${encodeURIComponent(runId)}/relations`,
+      { method: "POST", body: { related_run_id: relatedRunId, relation_type: relationType } },
+      runId,
+      "Related engagement linked.",
+    );
+  }
+
+  async function removeRelation(sourceRunId, targetRunId, relationType, currentRunId) {
+    if (!window.confirm("Remove this engagement link?")) return;
+    await saveRelation(
+      `/control/runs/${encodeURIComponent(sourceRunId)}/relations/${encodeURIComponent(targetRunId)}?relation_type=${encodeURIComponent(relationType)}`,
+      { method: "DELETE" },
+      currentRunId,
+      "Engagement link removed.",
+    );
+  }
+
+  async function saveRelation(path, options, runId, successMessage) {
+    const notice = byId("control-notice");
+    try {
+      const result = await request(path, options);
+      notice.textContent = result.created === false ? "That engagement link already exists." : successMessage;
+      notice.hidden = false;
+      await refreshOverview();
+      await loadRun(runId, false);
+    } catch (error) {
+      if (error.status === 401) {
+        showLocked("Admin token rejected. Check GATEWAY_ADMIN_TOKEN and try again.");
+        return;
+      }
+      notice.textContent = error.message;
+      notice.hidden = false;
+    }
+  }
+
+  async function deleteTemplate(templateId) {
+    if (!window.confirm("Delete this template? Templates used by runs cannot be deleted.")) return;
+    const notice = byId("control-notice");
+    try {
+      await request(`/control/templates/${encodeURIComponent(templateId)}`, { method: "DELETE" });
+      notice.textContent = "Template deleted.";
+      notice.hidden = false;
+      await refreshOverview();
+    } catch (error) {
+      if (error.status === 401) {
+        showLocked("Admin token rejected. Check GATEWAY_ADMIN_TOKEN and try again.");
+        return;
+      }
+      notice.textContent = error.message;
+      notice.hidden = false;
+    }
   }
 
   function renderJobs(jobs) {
@@ -455,6 +621,32 @@
     byId("run-detail").replaceChildren(empty);
   }
 
+  async function createTemplate(event) {
+    event.preventDefault();
+    const notice = byId("control-notice");
+    try {
+      const template = await request("/control/templates", {
+        method: "POST",
+        body: {
+          name: byId("template-name").value.trim(),
+          category: byId("template-category").value,
+          description: byId("template-description").value.trim(),
+        },
+      });
+      byId("template-form").reset();
+      notice.textContent = `Template created. Use ID ${template.id} with /target PROGRAM_URL ${template.id}.`;
+      notice.hidden = false;
+      await refreshOverview();
+    } catch (error) {
+      if (error.status === 401) {
+        showLocked("Admin token rejected. Check GATEWAY_ADMIN_TOKEN and try again.");
+        return;
+      }
+      notice.textContent = error.message;
+      notice.hidden = false;
+    }
+  }
+
   byId("login-form").addEventListener("submit", async (event) => {
     event.preventDefault();
     const token = byId("admin-token").value.trim();
@@ -488,6 +680,8 @@
   byId("run-search").addEventListener("input", renderRuns);
   byId("status-filter").addEventListener("change", renderRuns);
   byId("archive-filter").addEventListener("change", renderRuns);
+  byId("category-filter").addEventListener("change", renderRuns);
+  byId("template-form").addEventListener("submit", createTemplate);
   document.querySelectorAll(".nav-link").forEach((link) => {
     link.addEventListener("click", () => {
       document.querySelectorAll(".nav-link").forEach((item) => {

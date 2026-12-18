@@ -42,13 +42,27 @@ def record_event(run_id: str, event: str, data: dict | None = None):
 
 
 def create_run(run: dict):
+    template_id = run.get("template_id") or ("owned-lab" if run["platform"] == "lab" else "standard-web")
     with connection() as conn:
+        template = conn.execute(
+            "SELECT category FROM engagement_templates WHERE id=%s", (template_id,)
+        ).fetchone()
+        if not template:
+            raise ValueError("unknown engagement template")
+        values = run | {"category": template["category"], "template_id": template_id}
         conn.execute(
-            """INSERT INTO runs(id,program_url,platform,handle,scope_path,chat_id,status)
-               VALUES (%(id)s,%(program_url)s,%(platform)s,%(handle)s,%(scope_path)s,%(chat_id)s,'intake')""",
-            run,
+            """INSERT INTO runs(
+                   id,program_url,platform,handle,scope_path,chat_id,status,category,template_id
+               ) VALUES (
+                   %(id)s,%(program_url)s,%(platform)s,%(handle)s,%(scope_path)s,%(chat_id)s,
+                   'intake',%(category)s,%(template_id)s
+               )""",
+            values,
         )
-        audit(conn, run["id"], "run_created", {"platform": run["platform"], "handle": run["handle"]})
+        audit(conn, run["id"], "run_created", {
+            "platform": run["platform"], "handle": run["handle"],
+            "category": template["category"], "template_id": template_id,
+        })
     return get_run(run["id"])
 
 
@@ -57,10 +71,108 @@ def get_run(run_id: str) -> dict | None:
         return conn.execute("SELECT * FROM runs WHERE id=%s", (run_id,)).fetchone()
 
 
+def get_engagement_template(template_id: str) -> dict | None:
+    with connection() as conn:
+        row = conn.execute(
+            """SELECT id,name,category,description,built_in,created_at
+               FROM engagement_templates WHERE id=%s""",
+            (template_id,),
+        ).fetchone()
+    return _clean(row) if row else None
+
+
+def create_engagement_template(name: str, category: str, description: str) -> dict | None:
+    template_id = uuid.uuid4().hex[:16]
+    with connection() as conn:
+        row = conn.execute(
+            """INSERT INTO engagement_templates(id,name,category,description,built_in)
+               VALUES (%s,%s,%s,%s,false)
+               ON CONFLICT(name) DO NOTHING
+               RETURNING id,name,category,description,built_in,created_at""",
+            (template_id, name, category, description),
+        ).fetchone()
+        if row:
+            audit(conn, None, "engagement_template_created", {"template_id": template_id, "category": category})
+        return _clean(row) if row else None
+
+
+def delete_engagement_template(template_id: str) -> bool:
+    with connection() as conn:
+        row = conn.execute(
+            """DELETE FROM engagement_templates t
+               WHERE t.id=%s AND t.built_in=false
+                 AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.template_id=t.id)
+               RETURNING id""",
+            (template_id,),
+        ).fetchone()
+        if row:
+            audit(conn, None, "engagement_template_deleted", {"template_id": template_id})
+        return row is not None
+
+
+def add_run_relation(run_id: str, related_run_id: str, relation_type: str) -> bool:
+    if run_id == related_run_id:
+        raise ValueError("a run cannot be related to itself")
+    if relation_type not in ("related_to", "follow_up_of"):
+        raise ValueError("invalid run relation")
+    if relation_type == "related_to":
+        run_id, related_run_id = sorted((run_id, related_run_id))
+    with connection() as conn:
+        rows = conn.execute(
+            "SELECT id FROM runs WHERE id=ANY(%s) ORDER BY id FOR UPDATE",
+            ([run_id, related_run_id],),
+        ).fetchall()
+        if len(rows) != 2:
+            return False
+        if relation_type == "follow_up_of":
+            cycle = conn.execute(
+                """WITH RECURSIVE ancestors(id) AS (
+                       SELECT %s::text
+                       UNION
+                       SELECT rel.related_run_id
+                       FROM run_relations rel JOIN ancestors a ON rel.run_id=a.id
+                       WHERE rel.relation_type='follow_up_of'
+                   )
+                   SELECT EXISTS(SELECT 1 FROM ancestors WHERE id=%s) AS cycle""",
+                (related_run_id, run_id),
+            ).fetchone()["cycle"]
+            if cycle:
+                raise ValueError("follow-up relation would create a cycle")
+        row = conn.execute(
+            """INSERT INTO run_relations(run_id,related_run_id,relation_type)
+               VALUES (%s,%s,%s) ON CONFLICT DO NOTHING
+               RETURNING run_id""",
+            (run_id, related_run_id, relation_type),
+        ).fetchone()
+        if row:
+            audit(conn, run_id, "run_relation_added", {
+                "related_run_id": related_run_id, "relation_type": relation_type,
+            })
+        return row is not None
+
+
+def remove_run_relation(run_id: str, related_run_id: str, relation_type: str) -> bool:
+    if relation_type == "related_to":
+        run_id, related_run_id = sorted((run_id, related_run_id))
+    with connection() as conn:
+        row = conn.execute(
+            """DELETE FROM run_relations
+               WHERE run_id=%s AND related_run_id=%s AND relation_type=%s
+               RETURNING run_id""",
+            (run_id, related_run_id, relation_type),
+        ).fetchone()
+        if row:
+            audit(conn, run_id, "run_relation_removed", {
+                "related_run_id": related_run_id, "relation_type": relation_type,
+            })
+        return row is not None
+
+
 def dashboard_overview(limit: int = 100) -> dict:
     with connection() as conn:
         runs = conn.execute(
-            """SELECT r.id,r.platform,r.handle,r.status,r.created_at,r.updated_at,r.archived_at,
+            """SELECT r.id,r.platform,r.handle,r.status,r.category,r.template_id,
+                      r.created_at,r.updated_at,r.archived_at,
                       (SELECT count(*) FROM findings f WHERE f.run_id=r.id) AS finding_count,
                       (SELECT count(*) FROM findings f WHERE f.run_id=r.id AND f.status='validated') AS validated_count,
                       (SELECT count(*) FROM agent_jobs j WHERE j.run_id=r.id) AS agent_job_count,
@@ -87,19 +199,24 @@ def dashboard_overview(limit: int = 100) -> dict:
                FROM agent_jobs j JOIN runs r ON r.id=j.run_id
                ORDER BY j.started_at DESC LIMIT 100"""
         ).fetchall()
+        templates = conn.execute(
+            """SELECT id,name,category,description,built_in,created_at
+               FROM engagement_templates ORDER BY built_in DESC,name"""
+        ).fetchall()
     return {
         "runs": [_clean(row) for row in runs],
         "run_statuses": [_clean(row) for row in statuses],
         "totals": _clean(totals),
         "recent_agent_jobs": [_clean(row) for row in jobs],
+        "templates": [_clean(row) for row in templates],
     }
 
 
 def dashboard_run(run_id: str) -> dict | None:
     with connection() as conn:
         run = conn.execute(
-            """SELECT id,program_url,platform,handle,status,automation_confirmed,workstreams,
-                      created_at,updated_at,archived_at
+            """SELECT id,program_url,platform,handle,status,category,template_id,
+                      automation_confirmed,workstreams,created_at,updated_at,archived_at
                FROM runs WHERE id=%s""",
             (run_id,),
         ).fetchone()
@@ -121,6 +238,18 @@ def dashboard_run(run_id: str) -> dict | None:
                WHERE run_id=%s ORDER BY created_at DESC,id DESC LIMIT 100""",
             (run_id,),
         ).fetchall()
+        related_runs = conn.execute(
+            """SELECT rr.relation_type,rr.run_id AS source_run_id,
+                      rr.related_run_id AS target_run_id,rr.created_at,
+                      other.id AS other_run_id,other.handle AS other_handle,
+                      other.platform AS other_platform,other.status AS other_status
+               FROM run_relations rr
+               JOIN runs other ON other.id=CASE
+                   WHEN rr.run_id=%s THEN rr.related_run_id ELSE rr.run_id END
+               WHERE rr.run_id=%s OR rr.related_run_id=%s
+               ORDER BY rr.created_at,rr.relation_type""",
+            (run_id, run_id, run_id),
+        ).fetchall()
         assets = conn.execute(
             "SELECT count(*) AS count FROM assets WHERE run_id=%s", (run_id,)
         ).fetchone()["count"]
@@ -134,6 +263,7 @@ def dashboard_run(run_id: str) -> dict | None:
         "jobs": [_clean(row) for row in jobs],
         "findings": [_clean(row) for row in findings],
         "audit_events": [_clean(row) for row in audit_events],
+        "related_runs": [_clean(row) for row in related_runs],
         "assets_count": assets,
         "evidence": [_clean(row) for row in evidence],
     }

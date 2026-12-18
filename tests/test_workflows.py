@@ -59,6 +59,18 @@ class WorkflowTests(unittest.TestCase):
             "Send Agent Job List", "Send Agent Job Status", "Send Completed Agent Report",
         }.issubset(node_names))
         router = next(node for node in intake["nodes"] if node["id"] == "a-parse")["parameters"]["jsCode"]
+        self.assertIn(r"/^\/target\s+(https:\/\/\S+)(?:\s+([a-z0-9][a-z0-9_-]{1,39}))?\s*$/", router)
+        target_request_bodies = [
+            node["parameters"]["jsonBody"]
+            for node in intake["nodes"]
+            if node["type"] == "n8n-nodes-base.httpRequest"
+            and "/control/runs" in node["parameters"].get("url", "")
+        ]
+        self.assertTrue(target_request_bodies)
+        self.assertTrue(all("template_id: $json.template_id" in body for body in target_request_bodies))
+        help_text = next(node for node in intake["nodes"] if node["id"] == "a-help")["parameters"]["text"]
+        self.assertIn("[TEMPLATE_ID]", help_text)
+        self.assertIn("do not change scope or agent behavior", help_text)
         self.assertIn(r"/^\/listagents\s*$/", router)
         self.assertIn(r"/^\/status\s+([0-9a-f-]{36})\s*$/", router)
         self.assertIn(r"/^\/report\s+([0-9a-f-]{36})\s*$/", router)

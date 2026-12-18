@@ -43,7 +43,7 @@
     {
       "parameters": {
         "mode": "runOnceForAllItems",
-        "jsCode": "const results = [];\nconst allowed = ($env.TELEGRAM_ALLOWED_CHAT_IDS || '').split(',').map(v => v.trim()).filter(Boolean);\nconst labHosts = ($env.LAB_TARGET_HOSTS || '').split(',').map(v => v.trim().toLowerCase()).filter(Boolean);\nfor (const item of $input.all()) {\n  const update = item.json;\n  const chatId = String(update.message?.chat?.id ?? update.callback_query?.message?.chat?.id ?? '');\n  if (!allowed.includes(chatId)) continue;\n  const text = update.message?.text || '';\n  const target = text.match(/^\\/target\\s+(https:\\/\\/\\S+)\\s*$/);\n  if (target) {\n    const host = target[1].slice(8).split('/')[0].toLowerCase();\n    const platform = host.endsWith('hackerone.com') ? 'hackerone' : host.endsWith('bugcrowd.com') ? 'bugcrowd' : labHosts.includes(host) ? 'lab' : 'intigriti';\n    results.push({json: {route: 'target', program_url: target[1], chat_id: chatId, platform}});\n    continue;\n  }\n  const dispatch = text.match(/^\\/dispatch\\s+([0-9a-f-]{36})\\s*$/);\n  if (dispatch) {\n    results.push({json: {route: 'dispatch', run_id: dispatch[1], chat_id: chatId}});\n    continue;\n  }\n  if (/^\\/listagents\\s*$/.test(text)) {\n    results.push({json: {route: 'listagents', chat_id: chatId}});\n    continue;\n  }\n  const status = text.match(/^\\/status\\s+([0-9a-f-]{36})\\s*$/);\n  if (status) {\n    results.push({json: {route: 'status', job_id: status[1], chat_id: chatId}});\n    continue;\n  }\n  const report = text.match(/^\\/report\\s+([0-9a-f-]{36})\\s*$/);\n  if (report) {\n    results.push({json: {route: 'report', job_id: report[1], chat_id: chatId}});\n    continue;\n  }\n  const decision = String(update.callback_query?.data || '').match(/^([ar]):([0-9a-f-]{36}):([0-9a-f]{16})$/);\n  if (decision) {\n    results.push({json: {route: 'decision', decision: decision[1] === 'a' ? 'approve' : 'reject', run_id: decision[2], challenge: decision[3], chat_id: chatId, feedback: decision[1] === 'a' ? '' : 'Rejected by the allowlisted Telegram user.'}});\n    continue;\n  }\n  if (text) results.push({json: {route: 'help', chat_id: chatId}});\n}\nreturn results;"
+        "jsCode": "const results = [];\nconst allowed = ($env.TELEGRAM_ALLOWED_CHAT_IDS || '').split(',').map(v => v.trim()).filter(Boolean);\nconst labHosts = ($env.LAB_TARGET_HOSTS || '').split(',').map(v => v.trim().toLowerCase()).filter(Boolean);\nfor (const item of $input.all()) {\n  const update = item.json;\n  const chatId = String(update.message?.chat?.id ?? update.callback_query?.message?.chat?.id ?? '');\n  if (!allowed.includes(chatId)) continue;\n  const text = update.message?.text || '';\n  const target = text.match(/^\\/target\\s+(https:\\/\\/\\S+)(?:\\s+([a-z0-9][a-z0-9_-]{1,39}))?\\s*$/);\n  if (target) {\n    const host = target[1].slice(8).split('/')[0].toLowerCase();\n    const platform = host.endsWith('hackerone.com') ? 'hackerone' : host.endsWith('bugcrowd.com') ? 'bugcrowd' : labHosts.includes(host) ? 'lab' : 'intigriti';\n    results.push({json: {route: 'target', program_url: target[1], template_id: target[2] || null, chat_id: chatId, platform}});\n    continue;\n  }\n  const dispatch = text.match(/^\\/dispatch\\s+([0-9a-f-]{36})\\s*$/);\n  if (dispatch) {\n    results.push({json: {route: 'dispatch', run_id: dispatch[1], chat_id: chatId}});\n    continue;\n  }\n  if (/^\\/listagents\\s*$/.test(text)) {\n    results.push({json: {route: 'listagents', chat_id: chatId}});\n    continue;\n  }\n  const status = text.match(/^\\/status\\s+([0-9a-f-]{36})\\s*$/);\n  if (status) {\n    results.push({json: {route: 'status', job_id: status[1], chat_id: chatId}});\n    continue;\n  }\n  const report = text.match(/^\\/report\\s+([0-9a-f-]{36})\\s*$/);\n  if (report) {\n    results.push({json: {route: 'report', job_id: report[1], chat_id: chatId}});\n    continue;\n  }\n  const decision = String(update.callback_query?.data || '').match(/^([ar]):([0-9a-f-]{36}):([0-9a-f]{16})$/);\n  if (decision) {\n    results.push({json: {route: 'decision', decision: decision[1] === 'a' ? 'approve' : 'reject', run_id: decision[2], challenge: decision[3], chat_id: chatId, feedback: decision[1] === 'a' ? '' : 'Rejected by the allowlisted Telegram user.'}});\n    continue;\n  }\n  if (text) results.push({json: {route: 'help', chat_id: chatId}});\n}\nreturn results;"
       },
       "id": "a-parse",
       "name": "Route Telegram Update",
@@ -517,7 +517,7 @@
         },
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{JSON.stringify({program_url: $json.program_url, chat_id: $json.chat_id})}}",
+        "jsonBody": "={{JSON.stringify({program_url: $json.program_url, chat_id: $json.chat_id, template_id: $json.template_id})}}",
         "options": {
           "timeout": 60000
         }
@@ -555,7 +555,7 @@
         },
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{JSON.stringify({program_url: $json.program_url, chat_id: $json.chat_id})}}",
+        "jsonBody": "={{JSON.stringify({program_url: $json.program_url, chat_id: $json.chat_id, template_id: $json.template_id})}}",
         "options": {
           "timeout": 60000
         }
@@ -593,7 +593,7 @@
         },
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{JSON.stringify({program_url: $json.program_url, chat_id: $json.chat_id})}}",
+        "jsonBody": "={{JSON.stringify({program_url: $json.program_url, chat_id: $json.chat_id, template_id: $json.template_id})}}",
         "options": {
           "timeout": 60000
         }
@@ -650,7 +650,7 @@
         "resource": "message",
         "operation": "sendMessage",
         "chatId": "={{ $json.chat_id }}",
-        "text": "=Available commands:\n/target https://hackerone.com/PROGRAM\n/dispatch RUN_ID\n/listagents\n/status AGENT_JOB_ID\n/report AGENT_JOB_ID\n\nAgent job IDs are listed by /listagents. /report is available only after validation and report generation complete.",
+        "text": "=Available commands:\n/target https://hackerone.com/PROGRAM [TEMPLATE_ID]\n/dispatch RUN_ID\n/listagents\n/status AGENT_JOB_ID\n/report AGENT_JOB_ID\n\nTemplate IDs are listed in the Operations dashboard. Templates add organization metadata only and do not change scope or agent behavior. /report is available only after validation and report generation complete.",
         "additionalFields": {}
       },
       "id": "a-help",

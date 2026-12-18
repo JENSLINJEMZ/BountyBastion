@@ -314,6 +314,12 @@ Telegram. Pause/cancel requests wait for the in-flight specialist to finish.
 The **Findings** view provides a searchable, paginated cross-run index with
 status and confidence; open a parent run to inspect its evidence and validation
 details. The console does not approve or submit reports.
+The **Assets & coverage** view provides a searchable, paginated inventory of
+assets recorded by scoped runs, with links back to each run. Run details list
+the latest assets and the status of each planned specialist workstream.
+Coverage measures completed planned workstreams only; it is not evidence that
+every authorized URL or feature was tested. The inventory is read-only and
+does not change authoritative scope.
 Use **Run templates** to add metadata-only category presets. Open a run's
 details to link another run as related or as a follow-up; follow-up links are
 directional and cycles are rejected. Built-in templates and templates already

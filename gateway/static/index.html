@@ -50,6 +50,7 @@
           <a class="nav-link active" href="#overview" aria-current="page"><span class="nav-icon">◫</span> Overview</a>
           <a class="nav-link" href="#runs-section"><span class="nav-icon">◷</span> Runs <span id="nav-run-count" class="nav-count">0</span></a>
           <a class="nav-link" href="#findings-section"><span class="nav-icon">✓</span> Findings <span id="nav-findings-count" class="nav-count">0</span></a>
+          <a class="nav-link" href="#assets-section"><span class="nav-icon">◇</span> Assets <span id="nav-asset-count" class="nav-count">0</span></a>
           <a class="nav-link" href="#templates-section"><span class="nav-icon">▤</span> Templates</a>
           <a class="nav-link" href="#agents-section"><span class="nav-icon">⌘</span> Agent jobs</a>
           <a class="nav-link" href="#run-detail"><span class="nav-icon">◎</span> Run details</a>
@@ -125,6 +126,38 @@
             </table>
           </div>
           <p id="empty-runs" class="empty" hidden>No runs match this filter. Try adjusting your search.</p>
+        </section>
+
+        <section id="assets-section" class="panel assets-panel">
+          <div class="panel-heading">
+            <div><div class="eyebrow">AUTHORIZED ASSET INVENTORY</div><h2>Assets &amp; coverage</h2><p class="panel-subtitle">Review in-scope assets recorded by runs. Coverage tracks planned specialist workstreams, not every URL or feature in scope.</p></div>
+            <span id="assets-count" class="count">—</span>
+          </div>
+          <div id="asset-summary" class="asset-summary" aria-label="Asset inventory totals"></div>
+          <div class="filters">
+            <label class="search-control">
+              <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.7" cy="8.7" r="5.6"/><path d="m13 13 4 4"/></svg>
+              <input id="asset-search" type="search" maxlength="120" placeholder="Search asset, type, run, or program" aria-label="Search assets">
+            </label>
+            <label class="asset-type-control">Asset type
+              <input id="asset-type-filter" type="search" maxlength="30" placeholder="All types" aria-label="Filter by asset type">
+            </label>
+          </div>
+          <div id="assets-error" class="error" role="alert" hidden></div>
+          <div class="table-scroll">
+            <table class="assets-table">
+              <thead><tr><th scope="col">ASSET</th><th scope="col">TYPE</th><th scope="col">RUN</th><th scope="col">RECORDED</th><th scope="col"><span class="visually-hidden">Open run</span></th></tr></thead>
+              <tbody id="assets-body"></tbody>
+            </table>
+          </div>
+          <p id="empty-assets" class="empty" hidden>No assets match this search.</p>
+          <div class="table-pagination">
+            <span id="assets-page-label" class="subline">No assets loaded</span>
+            <div class="table-page-controls">
+              <button id="assets-prev" class="button secondary" type="button" disabled>Previous</button>
+              <button id="assets-next" class="button secondary" type="button" disabled>Next</button>
+            </div>
+          </div>
         </section>
 
         <section id="templates-section" class="panel templates-panel">

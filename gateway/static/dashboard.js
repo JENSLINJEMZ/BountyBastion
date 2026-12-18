@@ -10,6 +10,9 @@
     findingsOffset: 0,
     findingsLimit: 25,
     findingsRequestId: 0,
+    assetsOffset: 0,
+    assetsLimit: 25,
+    assetsRequestId: 0,
   };
   const byId = (id) => document.getElementById(id);
   const loginPanel = byId("login-panel");
@@ -118,7 +121,11 @@
     state.selectedRun = null;
     state.findingsOffset = 0;
     state.findingsRequestId += 1;
+    state.assetsOffset = 0;
+    state.assetsRequestId += 1;
     byId("findings-body").replaceChildren();
+    byId("assets-body").replaceChildren();
+    byId("asset-summary").replaceChildren();
     byId("admin-token").value = "";
     dashboard.hidden = true;
     loginPanel.hidden = false;
@@ -329,6 +336,11 @@
     }
     if (controls.childElementCount) content.append(controls);
 
+    const workstreamNames = Array.isArray(run.workstreams)
+      ? run.workstreams.join(", ")
+      : run.workstreams && typeof run.workstreams === "object"
+        ? Object.keys(run.workstreams).join(", ")
+        : (run.workstreams || "—");
     const meta = node("div", "meta-grid");
     [
       ["Status", run.status],
@@ -338,7 +350,7 @@
       ["Updated", formatDate(run.updated_at)],
       ["In-scope assets found", data.assets_count],
       ["Automation policy", run.automation_confirmed ? "Confirmed" : "Not confirmed"],
-      ["Workstreams", Array.isArray(run.workstreams) ? run.workstreams.join(", ") : (run.workstreams || "—")],
+      ["Workstreams", workstreamNames],
     ].forEach(([label, value]) => {
       const item = node("div", "meta-item");
       item.append(node("span", "", label));
@@ -346,6 +358,18 @@
       meta.append(item);
     });
     content.append(meta);
+
+    content.append(renderCoverage(data.coverage || {}));
+    const assets = node("div", "item-list");
+    (data.assets || []).forEach((asset) => assets.append(card(
+      asset.value,
+      asset.type,
+      `Recorded ${formatDate(asset.created_at)}`,
+    )));
+    if (Number(data.assets_count || 0) > (data.assets || []).length) {
+      assets.append(node("p", "detail-empty", `Showing the latest ${(data.assets || []).length} of ${data.assets_count} recorded assets. Use the Assets view to search the full inventory.`));
+    }
+    content.append(section(`Asset inventory (${data.assets_count || 0})`, assets, "No validated assets have been recorded for this run."));
 
     const jobs = node("div", "item-list");
     (data.jobs || []).forEach((job) => jobs.append(card(
@@ -393,6 +417,46 @@
     content.append(section("Audit history", timeline, "No audit events are available for this run."));
     root.replaceChildren(content);
     renderRuns();
+  }
+
+  function renderCoverage(coverage) {
+    const wrapper = node("section", "coverage-section");
+    wrapper.append(node("h3", "section-title", "Planned workstream coverage"));
+    const planned = Number(coverage.planned_workstreams || 0);
+    const completed = Number(coverage.completed_workstreams || 0);
+    const progress = node("progress", "coverage-progress");
+    progress.max = planned || 1;
+    progress.value = completed;
+    progress.setAttribute("aria-label", `${completed} of ${planned} planned workstreams completed`);
+    const summary = node("div", "coverage-summary");
+    summary.append(
+      node("strong", "", `${completed} / ${planned} complete`),
+      node("span", "", `${Number(coverage.progress_percent || 0)}%`),
+    );
+    wrapper.append(summary, progress);
+
+    const items = node("div", "coverage-list");
+    (coverage.items || []).forEach((item) => {
+      const details = node("article", "coverage-item");
+      const header = node("div", "item-card-header");
+      header.append(node("strong", "", item.role), pill(item.status));
+      details.append(header);
+      details.append(node(
+        "div",
+        "subline",
+        item.targets_count ? `${item.targets_count} authorized target${item.targets_count === 1 ? "" : "s"} assigned` : "No targets assigned",
+      ));
+      if (item.targets?.length) {
+        details.append(node("div", "coverage-targets", item.targets.join("\n")));
+      }
+      if (item.targets_truncated) {
+        details.append(node("div", "subline", "Target list truncated to the first 100 entries."));
+      }
+      items.append(details);
+    });
+    wrapper.append(items);
+    wrapper.append(node("p", "coverage-note", coverage.note || "Progress reflects completed planned workstreams only."));
+    return wrapper;
   }
 
   function templateName(templateId) {
@@ -628,6 +692,55 @@
     byId("findings-next").disabled = offset + limit >= total;
   }
 
+  function renderAssets(data) {
+    const assets = data.assets || [];
+    const total = Number(data.total || 0);
+    const unique = Number(data.unique_count || 0);
+    const limit = Number(data.limit || state.assetsLimit);
+    const offset = Number(data.offset || 0);
+    const body = byId("assets-body");
+    body.replaceChildren(...assets.map((asset) => {
+      const row = node("tr");
+      const value = node("td");
+      value.dataset.label = "Asset";
+      value.append(node("strong", "", asset.value));
+      const type = node("td", "", asset.type);
+      type.dataset.label = "Type";
+      const run = node("td");
+      run.dataset.label = "Run";
+      run.append(
+        node("strong", "", `${asset.run_handle} · ${asset.platform}`),
+        node("div", "subline", asset.run_id),
+      );
+      if (asset.archived_at) run.append(node("div", "subline", "Archived run"));
+      const recorded = node("td", "", formatDate(asset.created_at));
+      recorded.dataset.label = "Recorded";
+      const action = node("td");
+      action.dataset.label = "Action";
+      action.append(controlButton("Open run", "secondary", () => loadRun(asset.run_id)));
+      row.append(value, type, run, recorded, action);
+      return row;
+    }));
+    byId("assets-count").textContent = `${total} assets`;
+    byId("nav-asset-count").textContent = total;
+    byId("asset-summary").replaceChildren(
+      assetMetric("Asset records", total, "Observed by scoped runs"),
+      assetMetric("Unique values", unique, "Across the current filters"),
+    );
+    byId("empty-assets").hidden = assets.length > 0;
+    byId("assets-page-label").textContent = total
+      ? `${offset + 1}–${Math.min(offset + limit, total)} of ${total} assets`
+      : "No assets";
+    byId("assets-prev").disabled = offset <= 0;
+    byId("assets-next").disabled = offset + limit >= total;
+  }
+
+  function assetMetric(label, value, note) {
+    const metric = node("div", "asset-metric");
+    metric.append(node("span", "", label), node("strong", "", value), node("small", "", note));
+    return metric;
+  }
+
   async function loadFindings(offset = state.findingsOffset) {
     if (!state.token) return;
     state.findingsOffset = Math.max(0, offset);
@@ -656,6 +769,34 @@
     }
   }
 
+  async function loadAssets(offset = state.assetsOffset) {
+    if (!state.token) return;
+    state.assetsOffset = Math.max(0, offset);
+    const requestId = ++state.assetsRequestId;
+    const params = new URLSearchParams({
+      limit: String(state.assetsLimit),
+      offset: String(state.assetsOffset),
+    });
+    const query = byId("asset-search").value.trim();
+    const assetType = byId("asset-type-filter").value.trim();
+    if (query) params.set("q", query);
+    if (assetType) params.set("asset_type", assetType);
+    byId("assets-error").hidden = true;
+    try {
+      const data = await request(`/control/dashboard/assets?${params}`);
+      if (requestId !== state.assetsRequestId) return;
+      renderAssets(data);
+    } catch (error) {
+      if (requestId !== state.assetsRequestId) return;
+      if (error.status === 401) {
+        showLocked("Admin token rejected. Check GATEWAY_ADMIN_TOKEN and try again.");
+        return;
+      }
+      byId("assets-error").textContent = error.message;
+      byId("assets-error").hidden = false;
+    }
+  }
+
   async function refreshOverview() {
     if (!state.token || state.refreshing) return;
     state.refreshing = true;
@@ -679,6 +820,9 @@
       }
       if (state.activeSection === "findings-section") {
         await loadFindings(state.findingsOffset);
+      }
+      if (state.activeSection === "assets-section") {
+        await loadAssets(state.assetsOffset);
       }
     } catch (error) {
       if (error.status === 401) showLocked("Admin token rejected. Check GATEWAY_ADMIN_TOKEN and try again.");
@@ -715,7 +859,7 @@
     empty.append(
       node("span", "empty-icon", "↗"),
       node("h2", "", "Select a run to inspect"),
-      node("p", "", "Run details include agent jobs, findings, evidence metadata, and the audit timeline."),
+      node("p", "", "Run details include scope-validated assets, planned workstream coverage, findings, evidence metadata, and the audit timeline."),
     );
     byId("run-detail").replaceChildren(empty);
   }
@@ -768,6 +912,7 @@
       renderJobs(data.recent_agent_jobs || []);
       byId("last-updated").textContent = `Updated ${new Date().toLocaleTimeString()}`;
       await loadFindings(0);
+      await loadAssets(0);
     } catch (error) {
       showLocked(error.status === 401 ? "Admin token rejected. Check GATEWAY_ADMIN_TOKEN and try again." : error.message);
     } finally {
@@ -794,6 +939,21 @@
   byId("findings-next").addEventListener("click", () => {
     loadFindings(state.findingsOffset + state.findingsLimit);
   });
+  let assetSearchTimer;
+  byId("asset-search").addEventListener("input", () => {
+    window.clearTimeout(assetSearchTimer);
+    assetSearchTimer = window.setTimeout(() => loadAssets(0), 250);
+  });
+  byId("asset-type-filter").addEventListener("input", () => {
+    window.clearTimeout(assetSearchTimer);
+    assetSearchTimer = window.setTimeout(() => loadAssets(0), 250);
+  });
+  byId("assets-prev").addEventListener("click", () => {
+    loadAssets(state.assetsOffset - state.assetsLimit);
+  });
+  byId("assets-next").addEventListener("click", () => {
+    loadAssets(state.assetsOffset + state.assetsLimit);
+  });
   document.querySelectorAll(".nav-link").forEach((link) => {
     link.addEventListener("click", () => {
       document.querySelectorAll(".nav-link").forEach((item) => {
@@ -805,6 +965,9 @@
       state.activeSection = link.getAttribute("href").slice(1);
       if (state.activeSection === "findings-section") {
         loadFindings(state.findingsOffset);
+      }
+      if (state.activeSection === "assets-section") {
+        loadAssets(state.assetsOffset);
       }
     });
   });

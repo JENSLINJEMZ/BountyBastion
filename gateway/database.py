@@ -251,6 +251,50 @@ def dashboard_findings(
     }
 
 
+def dashboard_assets(
+    search: str | None = None,
+    asset_type: str | None = None,
+    run_id: str | None = None,
+    limit: int = 25,
+    offset: int = 0,
+) -> dict:
+    conditions = []
+    params = []
+    if asset_type:
+        conditions.append("a.type=%s")
+        params.append(asset_type)
+    if run_id:
+        conditions.append("a.run_id=%s")
+        params.append(run_id)
+    if search:
+        conditions.append(
+            "(a.value ILIKE %s OR a.type ILIKE %s OR r.handle ILIKE %s OR a.run_id ILIKE %s)"
+        )
+        params.extend([f"%{search}%"] * 4)
+    where = f" WHERE {' AND '.join(conditions)}" if conditions else ""
+    joins = " FROM assets a JOIN runs r ON r.id=a.run_id"
+    with connection() as conn:
+        summary = conn.execute(
+            f"""SELECT count(*) AS total,count(DISTINCT a.value) AS unique_count
+                {joins}{where}""",
+            params,
+        ).fetchone()
+        rows = conn.execute(
+            f"""SELECT a.id,a.run_id,r.handle AS run_handle,r.platform,
+                       r.status AS run_status,r.archived_at,a.type,a.value,a.created_at
+                {joins}{where}
+                ORDER BY a.created_at DESC,a.id DESC LIMIT %s OFFSET %s""",
+            [*params, limit, offset],
+        ).fetchall()
+    return {
+        "assets": [_clean(row) for row in rows],
+        "total": summary["total"],
+        "unique_count": summary["unique_count"],
+        "limit": limit,
+        "offset": offset,
+    }
+
+
 def dashboard_run(run_id: str) -> dict | None:
     with connection() as conn:
         run = conn.execute(
@@ -290,6 +334,11 @@ def dashboard_run(run_id: str) -> dict | None:
             (run_id, run_id, run_id),
         ).fetchall()
         assets = conn.execute(
+            """SELECT id,type,value,created_at FROM assets
+               WHERE run_id=%s ORDER BY created_at DESC,id DESC LIMIT 200""",
+            (run_id,),
+        ).fetchall()
+        assets_count = conn.execute(
             "SELECT count(*) AS count FROM assets WHERE run_id=%s", (run_id,)
         ).fetchone()["count"]
         evidence = conn.execute(
@@ -303,7 +352,8 @@ def dashboard_run(run_id: str) -> dict | None:
         "findings": [_clean(row) for row in findings],
         "audit_events": [_clean(row) for row in audit_events],
         "related_runs": [_clean(row) for row in related_runs],
-        "assets_count": assets,
+        "assets": [_clean(row) for row in assets],
+        "assets_count": assets_count,
         "evidence": [_clean(row) for row in evidence],
     }
 

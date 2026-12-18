@@ -17,6 +17,54 @@
     return element;
   }
 
+  function controlButton(label, variant, action) {
+    const button = node("button", `button ${variant}`);
+    button.type = "button";
+    button.textContent = label;
+    button.addEventListener("click", action);
+    return button;
+  }
+
+  async function runControl(action, runId) {
+    const confirmations = {
+      cancel: "Cancel this run? If an agent is currently working, it will finish before cancellation takes effect.",
+      archive: "Archive this terminal run? It will remain stored and can be restored.",
+    };
+    if (confirmations[action] && !window.confirm(confirmations[action])) return;
+    const notice = byId("control-notice");
+    try {
+      const result = await request(
+        `/control/runs/${encodeURIComponent(runId)}/${action}`,
+        { method: "POST" },
+      );
+      if (action === "resume") {
+        notice.textContent = `Hold released. To continue, send /dispatch ${runId} in the originating Telegram chat.`;
+      } else if (result.status === "pause_requested") {
+        notice.textContent = "Pause requested. The current specialist will finish before the run pauses.";
+      } else if (result.status === "cancel_requested") {
+        notice.textContent = "Cancellation requested. The current specialist will finish before the run stops.";
+      } else if (action === "pause") {
+        notice.textContent = "Run paused. To resume, release the hold and send /dispatch in the originating Telegram chat.";
+      } else if (action === "cancel") {
+        notice.textContent = "Run cancelled. No further workstreams will be dispatched.";
+      } else if (action === "archive") {
+        notice.textContent = "Run archived. Its history remains available and can be restored.";
+      } else {
+        notice.textContent = "Run restored to the active records.";
+      }
+      notice.hidden = false;
+      await refreshOverview();
+      await loadRun(runId, false);
+    } catch (error) {
+      if (error.status === 401) {
+        showLocked("Admin token rejected. Check GATEWAY_ADMIN_TOKEN and try again.");
+        return;
+      }
+      notice.textContent = error.message;
+      notice.hidden = false;
+    }
+  }
+
   function formatDate(value) {
     if (!value) return "—";
     const date = new Date(value);
@@ -32,8 +80,9 @@
     return node("span", `pill ${String(status || "").toLowerCase().replace(/[^a-z0-9_-]/g, "")}`, label);
   }
 
-  async function request(path) {
+  async function request(path, options = {}) {
     const response = await fetch(path, {
+      method: options.method || "GET",
       headers: { Authorization: `Bearer ${state.token}`, Accept: "application/json" },
       cache: "no-store",
     });
@@ -67,6 +116,7 @@
     const values = [
       ["Total runs", totals.total_runs || 0, "◷", "All recorded program runs"],
       ["Active runs", totals.active_runs || 0, "↗", "Currently in the pipeline"],
+      ["Paused runs", totals.paused_runs || 0, "Ⅱ", "Held for operator review"],
       ["Running agents", totals.running_agent_jobs || 0, "⌘", "Workers executing now"],
       ["Validated findings", totals.validated_findings || 0, "✓", "Independently reproduced"],
       ["Awaiting approval", statuses.get("awaiting_approval") || 0, "◉", "Requires Telegram review"],
@@ -136,8 +186,12 @@
   function matchesFilter(run) {
     const query = byId("run-search").value.trim().toLowerCase();
     const status = byId("status-filter").value;
+    const archive = byId("archive-filter").value;
     const content = `${run.id} ${run.handle} ${run.platform} ${run.status}`.toLowerCase();
-    return (!query || content.includes(query)) && (!status || run.status === status);
+    const archived = Boolean(run.archived_at);
+    return (!query || content.includes(query)) &&
+      (!status || run.status === status) &&
+      (archive === "all" || (archive === "archived" ? archived : !archived));
   }
 
   function renderRuns() {
@@ -154,6 +208,7 @@
       program.append(node("div", "program", `${run.handle} · ${run.platform}`), node("div", "subline", run.id));
       const status = node("td");
       status.append(pill(run.status));
+      if (run.archived_at) status.append(node("div", "subline", "Archived"));
       const jobCount = Number(run.agent_job_count || 0);
       const runningCount = Number(run.running_job_count || 0);
       const jobs = node("td", "");
@@ -219,6 +274,25 @@
     const title = node("div", "detail-title");
     title.append(node("div", "eyebrow", "RUN DETAILS"), node("h2", "", `${run.handle} · ${run.platform}`), node("div", "subline", run.id));
     content.append(title);
+    const controls = node("div", "run-controls");
+    const activeStatuses = ["planned", "testing"];
+    const terminalStatuses = ["test_failed", "no_findings", "rejected", "submitted", "cancelled"];
+    if (["planned", "testing"].includes(run.status)) {
+      controls.append(controlButton("Pause", "secondary", () => runControl("pause", run.id)));
+    }
+    if (run.status === "paused") {
+      controls.append(controlButton("Release hold", "secondary", () => runControl("resume", run.id)));
+    }
+    if ([...activeStatuses, "pause_requested", "cancel_requested", "paused"].includes(run.status)) {
+      controls.append(controlButton("Cancel run", "danger", () => runControl("cancel", run.id)));
+    }
+    if (terminalStatuses.includes(run.status) && !run.archived_at) {
+      controls.append(controlButton("Archive", "secondary", () => runControl("archive", run.id)));
+    }
+    if (run.archived_at) {
+      controls.append(controlButton("Restore", "secondary", () => runControl("restore", run.id)));
+    }
+    if (controls.childElementCount) content.append(controls);
 
     const meta = node("div", "meta-grid");
     [
@@ -413,6 +487,7 @@
   byId("logout-button").addEventListener("click", () => showLocked());
   byId("run-search").addEventListener("input", renderRuns);
   byId("status-filter").addEventListener("change", renderRuns);
+  byId("archive-filter").addEventListener("change", renderRuns);
   document.querySelectorAll(".nav-link").forEach((link) => {
     link.addEventListener("click", () => {
       document.querySelectorAll(".nav-link").forEach((item) => {

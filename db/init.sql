@@ -9,6 +9,7 @@ CREATE TABLE IF NOT EXISTS runs (
     automation_confirmed BOOLEAN NOT NULL DEFAULT false,
     workstreams JSONB NOT NULL DEFAULT '{}'::jsonb,
     approval_challenge TEXT,
+    archived_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );

@@ -60,7 +60,7 @@ def get_run(run_id: str) -> dict | None:
 def dashboard_overview(limit: int = 100) -> dict:
     with connection() as conn:
         runs = conn.execute(
-            """SELECT r.id,r.platform,r.handle,r.status,r.created_at,r.updated_at,
+            """SELECT r.id,r.platform,r.handle,r.status,r.created_at,r.updated_at,r.archived_at,
                       (SELECT count(*) FROM findings f WHERE f.run_id=r.id) AS finding_count,
                       (SELECT count(*) FROM findings f WHERE f.run_id=r.id AND f.status='validated') AS validated_count,
                       (SELECT count(*) FROM agent_jobs j WHERE j.run_id=r.id) AS agent_job_count,
@@ -76,7 +76,9 @@ def dashboard_overview(limit: int = 100) -> dict:
                    (SELECT count(*) FROM runs) AS total_runs,
                    (SELECT count(*) FROM runs WHERE status IN
                     ('intake','ready','planned','testing','validating','validation_complete',
-                     'awaiting_approval','approved','submitting')) AS active_runs,
+                    'awaiting_approval','approved','submitting','pause_requested','cancel_requested')) AS active_runs,
+                   (SELECT count(*) FROM runs WHERE status='paused' AND archived_at IS NULL) AS paused_runs,
+                   (SELECT count(*) FROM runs WHERE archived_at IS NOT NULL) AS archived_runs,
                    (SELECT count(*) FROM agent_jobs WHERE status='running') AS running_agent_jobs,
                    (SELECT count(*) FROM findings WHERE status='validated') AS validated_findings"""
         ).fetchone()
@@ -97,7 +99,7 @@ def dashboard_run(run_id: str) -> dict | None:
     with connection() as conn:
         run = conn.execute(
             """SELECT id,program_url,platform,handle,status,automation_confirmed,workstreams,
-                      created_at,updated_at
+                      created_at,updated_at,archived_at
                FROM runs WHERE id=%s""",
             (run_id,),
         ).fetchone()
@@ -140,6 +142,12 @@ def dashboard_run(run_id: str) -> dict | None:
 def create_agent_job(run_id: str, role: str, task: str) -> str:
     job_id = str(uuid.uuid4())
     with connection() as conn:
+        if task == "execute":
+            run = conn.execute(
+                "SELECT status FROM runs WHERE id=%s FOR UPDATE", (run_id,)
+            ).fetchone()
+            if not run or run["status"] != "testing":
+                raise ValueError("run no longer accepts specialist work")
         conn.execute(
             """INSERT INTO agent_jobs(id,run_id,role,task,process,status)
                VALUES (%s,%s,%s,%s,%s,'running')""",
@@ -195,6 +203,162 @@ def update_run(run_id: str, **fields):
         if "status" in fields:
             audit(conn, run_id, "status_changed", {"status": fields["status"]})
     return get_run(run_id)
+
+
+def start_dispatch(run_id: str) -> bool:
+    with connection() as conn:
+        row = conn.execute(
+            """UPDATE runs SET status='testing',updated_at=now()
+               WHERE id=%s AND status='planned' AND archived_at IS NULL
+               RETURNING id""",
+            (run_id,),
+        ).fetchone()
+        if row:
+            audit(conn, run_id, "status_changed", {"status": "testing"})
+        return row is not None
+
+
+def request_run_control(run_id: str, action: str) -> dict | None:
+    if action not in ("pause", "cancel"):
+        raise ValueError("invalid run control action")
+    with connection() as conn:
+        run = conn.execute(
+            "SELECT status,archived_at FROM runs WHERE id=%s FOR UPDATE", (run_id,)
+        ).fetchone()
+        if not run:
+            return None
+        current = run["status"]
+        if run["archived_at"] is not None:
+            return None
+        active_job = conn.execute(
+            """SELECT 1 FROM agent_jobs
+               WHERE run_id=%s AND task='execute' AND status='running' LIMIT 1""",
+            (run_id,),
+        ).fetchone()
+        if action == "pause":
+            transitions = {
+                "planned": "paused",
+                "testing": "pause_requested" if active_job else "paused",
+                "pause_requested": "pause_requested",
+                "paused": "paused",
+            }
+        else:
+            transitions = {
+                "planned": "cancelled",
+                "testing": "cancel_requested" if active_job else "cancelled",
+                "pause_requested": "cancel_requested",
+                "cancel_requested": "cancel_requested",
+                "paused": "cancelled",
+                "cancelled": "cancelled",
+            }
+        target = transitions.get(current)
+        if target is None:
+            return None
+        if target != current:
+            conn.execute(
+                "UPDATE runs SET status=%s,updated_at=now() WHERE id=%s",
+                (target, run_id),
+            )
+            audit(conn, run_id, f"run_{target}", {"requested_action": action})
+        return {"status": target, "changed": target != current}
+
+
+def apply_requested_run_control(run_id: str) -> str | None:
+    with connection() as conn:
+        run = conn.execute("SELECT status FROM runs WHERE id=%s FOR UPDATE", (run_id,)).fetchone()
+        if not run:
+            return None
+        target = {"pause_requested": "paused", "cancel_requested": "cancelled"}.get(run["status"])
+        if target:
+            conn.execute(
+                "UPDATE runs SET status=%s,updated_at=now() WHERE id=%s",
+                (target, run_id),
+            )
+            audit(conn, run_id, f"run_{target}", {"applied_at_workstream_boundary": True})
+            return target
+        return run["status"]
+
+
+def resume_run(run_id: str) -> bool:
+    with connection() as conn:
+        row = conn.execute(
+            """UPDATE runs SET status='ready',updated_at=now()
+               WHERE id=%s AND status='paused' AND archived_at IS NULL
+               RETURNING id""",
+            (run_id,),
+        ).fetchone()
+        if row:
+            audit(conn, run_id, "run_resumed", {"requires_explicit_dispatch": True})
+        return row is not None
+
+
+def completed_workstreams(run_id: str) -> set[str]:
+    with connection() as conn:
+        rows = conn.execute(
+            """SELECT DISTINCT role FROM agent_jobs
+               WHERE run_id=%s AND task='execute' AND status='completed'
+                 AND role IN ('recon','webapp','browser','lateral')""",
+            (run_id,),
+        ).fetchall()
+    return {row["role"] for row in rows}
+
+
+def finish_dispatch(run_id: str, status: str) -> bool:
+    if status not in ("test_failed", "no_findings"):
+        raise ValueError("invalid dispatch completion status")
+    with connection() as conn:
+        row = conn.execute(
+            """UPDATE runs SET status=%s,updated_at=now()
+               WHERE id=%s AND status='testing' RETURNING id""",
+            (status, run_id),
+        ).fetchone()
+        if row:
+            audit(conn, run_id, "status_changed", {"status": status})
+        return row is not None
+
+
+def begin_validation(run_id: str) -> str | None:
+    with connection() as conn:
+        row = conn.execute(
+            """UPDATE runs SET status='validating',updated_at=now()
+               WHERE id=%s AND status='testing' RETURNING status""",
+            (run_id,),
+        ).fetchone()
+        if row:
+            audit(conn, run_id, "status_changed", {"status": "validating"})
+            return row["status"]
+        current = conn.execute("SELECT status FROM runs WHERE id=%s", (run_id,)).fetchone()
+        return current["status"] if current else None
+
+
+def archive_run(run_id: str) -> bool:
+    terminal_statuses = ("test_failed", "no_findings", "rejected", "submitted", "cancelled")
+    with connection() as conn:
+        run = conn.execute(
+            "SELECT status,archived_at FROM runs WHERE id=%s FOR UPDATE", (run_id,)
+        ).fetchone()
+        if not run or run["status"] not in terminal_statuses or run["archived_at"] is not None:
+            return False
+        active_job = conn.execute(
+            "SELECT 1 FROM agent_jobs WHERE run_id=%s AND status='running' LIMIT 1", (run_id,)
+        ).fetchone()
+        if active_job:
+            return False
+        conn.execute("UPDATE runs SET archived_at=now(),updated_at=now() WHERE id=%s", (run_id,))
+        audit(conn, run_id, "run_archived")
+        return True
+
+
+def restore_run(run_id: str) -> bool:
+    with connection() as conn:
+        row = conn.execute(
+            """UPDATE runs SET archived_at=NULL,updated_at=now()
+               WHERE id=%s AND archived_at IS NOT NULL RETURNING id""",
+            (run_id,),
+        ).fetchone()
+        if row:
+            audit(conn, run_id, "run_restored")
+        return row is not None
 
 
 def add_assets(run_id: str, role: str, assets: list[dict]) -> int:

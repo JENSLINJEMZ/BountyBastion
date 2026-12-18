@@ -44,7 +44,6 @@ STATIC_DIR = Path(__file__).parent / "static"
 app.mount("/dashboard-assets", StaticFiles(directory=STATIC_DIR), name="dashboard-assets")
 app.add_middleware(tools.MCPAuthMiddleware)
 
-
 def admin(request: Request):
     expected = f"Bearer {ADMIN_TOKEN}"
     if not hmac.compare_digest(request.headers.get("Authorization", ""), expected):
@@ -215,6 +214,54 @@ def dashboard_run(run_id: str):
     return result
 
 
+@app.post("/control/runs/{run_id}/pause", dependencies=[Depends(admin)])
+async def pause_run(run_id: str):
+    run_or_404(run_id)
+    result = db.request_run_control(run_id, "pause")
+    if not result:
+        raise HTTPException(409, "run cannot be paused in its current state")
+    return {"run_id": run_id, **result}
+
+
+@app.post("/control/runs/{run_id}/resume", dependencies=[Depends(admin)])
+def resume_run(run_id: str):
+    run_or_404(run_id)
+    if not db.resume_run(run_id):
+        raise HTTPException(409, "only a paused run can be resumed")
+    return {
+        "run_id": run_id,
+        "status": "ready",
+        "next_action": "send /dispatch <run_id> in the originating Telegram chat",
+    }
+
+
+@app.post("/control/runs/{run_id}/cancel", dependencies=[Depends(admin)])
+async def cancel_run(run_id: str):
+    run_or_404(run_id)
+    result = db.request_run_control(run_id, "cancel")
+    if not result:
+        raise HTTPException(409, "run cannot be cancelled in its current state")
+    if result["status"] == "cancelled":
+        tools.revoke_credential_grant(run_id)
+    return {"run_id": run_id, **result}
+
+
+@app.post("/control/runs/{run_id}/archive", dependencies=[Depends(admin)])
+def archive_run(run_id: str):
+    run_or_404(run_id)
+    if not db.archive_run(run_id):
+        raise HTTPException(409, "only terminal runs without active agent jobs can be archived")
+    return {"run_id": run_id, "archived": True}
+
+
+@app.post("/control/runs/{run_id}/restore", dependencies=[Depends(admin)])
+def restore_run(run_id: str):
+    run_or_404(run_id)
+    if not db.restore_run(run_id):
+        raise HTTPException(409, "run is not archived")
+    return {"run_id": run_id, "archived": False}
+
+
 @app.post("/control/runs", dependencies=[Depends(admin)])
 async def create_run(request: Request, body: dict = Body(...)):
     program_url = str(body.get("program_url", ""))
@@ -256,8 +303,8 @@ def store_agent_result(run_id: str, body: dict = Body(...), role: str = Depends(
     if role not in ("recon", "webapp", "browser", "lateral"):
         raise HTTPException(403, "role cannot submit specialist results")
     run = run_or_404(run_id)
-    if run["status"] != "testing":
-        raise HTTPException(409, "run is not in testing state")
+    if run["status"] not in ("testing", "pause_requested", "cancel_requested"):
+        raise HTTPException(409, "run is not in an allowed specialist state")
     assets, findings = validate_result(run, body)
     asset_count = db.add_assets(run_id, role, assets)
     finding_ids = db.add_findings(run_id, role, findings)
@@ -292,7 +339,8 @@ async def dispatch(run_id: str):
     run = run_or_404(run_id)
     if run["status"] != "planned" or not tools.has_credential_grant(run_id):
         raise HTTPException(409, "run is not planned or account grants expired")
-    db.update_run(run_id, status="testing")
+    if not db.start_dispatch(run_id):
+        raise HTTPException(409, "run is no longer planned")
 
     async def execute(role: str):
         workstream = run["workstreams"].get(role, {})
@@ -303,25 +351,52 @@ async def dispatch(run_id: str):
         })
         return role, result
 
+    async def stop_if_requested():
+        status = db.apply_requested_run_control(run_id)
+        if status in ("paused", "cancelled"):
+            if status == "cancelled":
+                tools.revoke_credential_grant(run_id)
+            return {
+                "run_id": run_id,
+                "status": status,
+                "findings": len(db.list_findings(run_id)),
+                "assets": db.count_assets(run_id),
+            }
+        return None
+
     # Concurrent Hermes sessions exhaust the upstream provider and can lose final results.
-    results = []
-    for role in ("recon", "webapp", "browser"):
-        try:
-            results.append(await execute(role))
-        except Exception as exc:
-            results.append(exc)
+    completed = db.completed_workstreams(run_id)
     failures = {}
-    for role, result in zip(("recon", "webapp", "browser"), results):
-        if isinstance(result, Exception):
-            failures[role] = str(result)[-500:]
+    for role in ("recon", "webapp", "browser"):
+        stopped = await stop_if_requested()
+        if stopped:
+            return stopped
+        if role in completed:
+            continue
+        try:
+            await execute(role)
+        except Exception as exc:
+            failures[role] = str(exc)[-500:]
+        stopped = await stop_if_requested()
+        if stopped:
+            return stopped
+
     if failures:
         db.record_event(run_id, "specialist_failed", failures)
         if len(failures) == 3:
-            db.update_run(run_id, status="test_failed")
-            raise HTTPException(502, {"message": "all specialists failed", "failures": failures})
+            if db.finish_dispatch(run_id, "test_failed"):
+                raise HTTPException(502, {"message": "all specialists failed", "failures": failures})
+            stopped = await stop_if_requested()
+            if stopped:
+                return stopped
+            raise HTTPException(409, "run state changed before dispatch could finish")
+
+    stopped = await stop_if_requested()
+    if stopped:
+        return stopped
     findings = db.list_findings(run_id)
     lateral_error = None
-    if findings:
+    if findings and "lateral" not in completed:
         lateral_input = {
             "scope": scope_json(run), "findings": findings,
             "evidence": load_evidence(run_id, list({eid for finding in findings for eid in finding["evidence"]})),
@@ -331,8 +406,14 @@ async def dispatch(run_id: str):
         except Exception as exc:
             # Existing candidates must still reach independent validation.
             lateral_error = str(exc)[-500:]
-    else:
-        db.update_run(run_id, status="no_findings")
+        stopped = await stop_if_requested()
+        if stopped:
+            return stopped
+    elif not db.finish_dispatch(run_id, "no_findings"):
+        stopped = await stop_if_requested()
+        if stopped:
+            return stopped
+        raise HTTPException(409, "run state changed before dispatch could finish")
     return {"run_id": run_id, "status": db.get_run(run_id)["status"], "findings": len(db.list_findings(run_id)), "assets": db.count_assets(run_id), "lateral_error": lateral_error, "specialist_errors": failures or None}
 
 
@@ -340,7 +421,13 @@ async def dispatch(run_id: str):
 def findings(run_id: str, status: str | None = None):
     run = run_or_404(run_id)
     if status == "pending" and run["status"] == "testing":
-        db.update_run(run_id, status="validating")
+        current = db.begin_validation(run_id)
+        if current != "validating":
+            db.apply_requested_run_control(run_id)
+            raise HTTPException(409, "run is paused or cancelled")
+    elif run["status"] in ("pause_requested", "paused", "cancel_requested", "cancelled"):
+        db.apply_requested_run_control(run_id)
+        raise HTTPException(409, "run is paused or cancelled")
     return {"run_id": run_id, "chat_id": run["chat_id"], "findings": db.list_findings(run_id, status)}
 
 

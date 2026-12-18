@@ -71,6 +71,20 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("Authorized Lab Run?", reporting["connections"])
         self.assertIn("Send Run Completion Receipt", {node["name"] for node in reporting["nodes"]})
 
+    def test_dispatch_stops_before_collection_when_run_is_paused_or_cancelled(self):
+        root = Path(__file__).resolve().parents[1] / "n8n" / "workflows"
+        workflow = json.loads((root / "B_dispatch.json").read_text())
+        node_names = {node["name"] for node in workflow["nodes"]}
+        self.assertIn("Run Paused or Cancelled?", node_names)
+        self.assertIn("Notify Run Paused or Cancelled", node_names)
+        self.assertEqual(
+            workflow["connections"]["Run Specialists Sequentially + Lateral Review"]["main"][0][0]["node"],
+            "Run Paused or Cancelled?",
+        )
+        branches = workflow["connections"]["Run Paused or Cancelled?"]["main"]
+        self.assertEqual(branches[0][0]["node"], "Notify Run Paused or Cancelled")
+        self.assertEqual(branches[1][0]["node"], "Trigger Collection and Validation Gate")
+
     def test_telegram_callback_fits_limit(self):
         callback = f"a:{'0' * 8}-0000-0000-0000-{'0' * 12}:0123456789abcdef"
         self.assertLessEqual(len(callback.encode()), 64)

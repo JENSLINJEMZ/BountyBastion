@@ -30,7 +30,8 @@ class DashboardTests(unittest.TestCase):
         self.assertIn("BountyBastion Operations", response.text)
         for element_id in (
             "login-panel", "dashboard", "summary-cards", "status-chart", "queue-overview",
-            "runs-section", "runs-body", "agents-section", "jobs-body", "run-detail",
+            "runs-section", "runs-body", "archive-filter", "agents-section", "jobs-body",
+            "run-detail", "control-notice",
         ):
             self.assertIn(f'id="{element_id}"', response.text)
 

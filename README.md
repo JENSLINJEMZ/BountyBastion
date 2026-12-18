@@ -15,7 +15,8 @@ BountyBastion is a self-hosted, multi-agent bug-bounty automation platform. It a
 - **Independent proof:** a finding becomes `validated` only after a fresh validator reproduces it and assigns a confidence score of at least **0.85**.
 - **Human approval:** nothing is submitted to a bounty platform without an explicit Telegram approval from the originating allowlisted chat.
 - **Telegram operations:** `/listagents` lists recent agent jobs; `/status AGENT_JOB_ID` shows the job role, task, process, and lifecycle; `/report AGENT_JOB_ID` sends the persisted report after the job and validation/report pipeline complete.
-- **Operations dashboard:** a read-only, admin-token-protected view of runs, agent jobs, findings, evidence metadata, and audit history, refreshed every 30 seconds.
+- **Operations dashboard:** an admin-token-protected view of runs, agent jobs, findings, evidence metadata, and audit history, refreshed every 30 seconds. Operators can pause or cancel at specialist boundaries and archive terminal runs.
+- **Controlled resume:** releasing a pause only returns a run to `ready`; an allowlisted operator must explicitly send `/dispatch RUN_ID` again. Completed specialist workstreams are not repeated.
 - **Run history:** agent job IDs, role/task, process endpoint, start/end timestamps, status, and failure type are persisted in Postgres.
 - **Secret isolation:** NVIDIA keys stay in `.env`; platform and test-account credentials stay in n8n's encrypted credential vault.
 - **No public tunnel required:** Telegram Bot API polling works over outbound HTTPS without exposing an n8n webhook to the Internet.
@@ -36,7 +37,7 @@ n8n ──control──> MCP gateway ──role-isolated networks──> 7 Herme
                       ├─ evidence storage
                       └─ Postgres: runs, findings, validation, reports, approvals
 
-Browser ──loopback only──> read-only operations dashboard
+Browser ──loopback only──> operator-controlled operations dashboard
 ```
 
 Agents have no direct Internet access. The gateway mediates target traffic, scope checks, evidence storage, temporary email, validation, and approval gates.
@@ -106,6 +107,15 @@ docker compose exec -T postgres psql -U bounty -d bounty \
 ```
 
 New databases include the agent-job table in `db/init.sql`.
+
+For an existing database adding run archiving, apply:
+
+```bash
+docker compose exec -T postgres psql -U bounty -d bounty \
+  < db/migrations/004_run_lifecycle_controls.sql
+```
+
+New databases include `archived_at` in `db/init.sql`.
 
 ### 3. Build and start the stack
 
@@ -191,7 +201,7 @@ In the configured allowlisted chat:
 |---|---|
 | `/help` | Show available bot commands |
 | `/target PROGRAM_URL` | Fetch and store the program's authoritative scope |
-| `/dispatch RUN_ID` | Confirm policy review and start the run using the vaulted test accounts |
+| `/dispatch RUN_ID` | Confirm policy review and start or resume the run using the vaulted test accounts |
 | `/listagents` | List recent agent jobs and their IDs |
 | `/status AGENT_JOB_ID` | Show a job's role, task, process endpoint, status, and timestamps |
 | `/report AGENT_JOB_ID` | Send the run's persisted validated report when reporting is complete |
@@ -247,6 +257,8 @@ Store exactly two researcher-owned test accounts in `Test Account Vault`, then:
 
 The planner runs first. Recon, web-app, and browser specialists execute sequentially to reduce model-provider contention. The lateral agent reviews collected evidence, and every candidate is independently validated.
 
+From the run details in the dashboard, an operator can pause or cancel a run. A request made during agent execution takes effect after the current specialist returns; it does not interrupt an in-flight agent request. A paused run resumes only after selecting **Release hold** and explicitly sending `/dispatch RUN_ID` in the originating Telegram chat. Completed specialist workstreams are skipped when the run continues. Cancellation is terminal. Terminal runs can be archived and restored without deleting their history.
+
 ### 5. Review reports and approval
 
 - Validated findings are formatted into Telegram drafts with **Approve** and **Reject** buttons.
@@ -272,14 +284,15 @@ Taxonomy values are not invented. The reporter emits known weakness/VRT identifi
 
 ### Operations dashboard
 
-The read-only dashboard is available at `http://127.0.0.1:8000/dashboard` after
+The dashboard is available at `http://127.0.0.1:8000/dashboard` after
 the gateway is running. Unlock it with `GATEWAY_ADMIN_TOKEN` from your private
 `.env` file. The token stays in the open browser tab and is not saved. The
 dashboard provides run and finding metrics, a run-status breakdown, recent agent
 queue health, searchable and filterable runs, and detailed run views for
 workstreams, jobs, findings, evidence metadata, and audit history. The layout
 supports narrow screens and keyboard navigation. Dashboard assets are served
-locally; approval and submission still require Telegram.
+locally; run controls are audited, and approval and submission still require
+Telegram. Pause/cancel requests wait for the in-flight specialist to finish.
 
 The gateway dashboard port is bound to the host loopback interface only. To
 view it from another machine, create an SSH tunnel to the Docker host:
@@ -343,7 +356,7 @@ For production hardening, pin the Hermes image and Go recon tools to reviewed di
 - `agents/prompts/` — one role prompt per agent
 - `telegram_poller/` — token-isolated Telegram polling and forwarding
 - `gateway/` — MCP tools, scope enforcement, temporary email, persistence, validation, and approval gates
-- `gateway/static/` — read-only operations dashboard UI (served at `/dashboard`)
+- `gateway/static/` — operator-controlled operations dashboard UI (served at `/dashboard`)
 - `n8n/workflows/` — A intake, B dispatch, C validation, D reporting/approval exports
 - `db/` — schema and database migrations
 - `docs/bounty-bastion-thumbnail.svg` — scalable project thumbnail

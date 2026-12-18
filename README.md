@@ -311,6 +311,9 @@ workstreams, jobs, findings, evidence metadata, and audit history. The layout
 supports narrow screens and keyboard navigation. Dashboard assets are served
 locally; run controls are audited, and approval and submission still require
 Telegram. Pause/cancel requests wait for the in-flight specialist to finish.
+The **Findings** view provides a searchable, paginated cross-run index with
+status and confidence; open a parent run to inspect its evidence and validation
+details. The console does not approve or submit reports.
 Use **Run templates** to add metadata-only category presets. Open a run's
 details to link another run as related or as a follow-up; follow-up links are
 directional and cycles are rejected. Built-in templates and templates already

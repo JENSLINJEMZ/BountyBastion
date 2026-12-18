@@ -9,6 +9,7 @@
     activeSection: "overview",
     findingsOffset: 0,
     findingsLimit: 25,
+    findingsRequestId: 0,
   };
   const byId = (id) => document.getElementById(id);
   const loginPanel = byId("login-panel");
@@ -116,6 +117,7 @@
     state.overview = null;
     state.selectedRun = null;
     state.findingsOffset = 0;
+    state.findingsRequestId += 1;
     byId("findings-body").replaceChildren();
     byId("admin-token").value = "";
     dashboard.hidden = true;
@@ -579,31 +581,39 @@
     body.replaceChildren(...findings.map((finding) => {
       const row = node("tr");
       const title = node("td");
+      title.dataset.label = "Finding";
       title.append(
         node("strong", "", finding.title),
         node("div", "subline", finding.asset),
         node("div", "subline", `${finding.source_role} · ${finding.id}`),
       );
       const run = node("td");
+      run.dataset.label = "Run";
       run.append(
         node("strong", "", `${finding.run_handle} · ${finding.platform}`),
         node("div", "subline", finding.run_id),
       );
       if (finding.archived_at) run.append(node("div", "subline", "Archived run"));
       const status = node("td");
+      status.dataset.label = "Status";
       status.append(pill(finding.status));
       const confidence = typeof finding.confidence === "number"
         ? `${Math.round(finding.confidence * 100)}%`
         : "—";
+      const confidenceCell = node("td", "", confidence);
+      confidenceCell.dataset.label = "Confidence";
+      const updatedCell = node("td", "", formatDate(finding.updated_at));
+      updatedCell.dataset.label = "Updated";
       const action = controlButton("Open run", "secondary", () => loadRun(finding.run_id));
       const actionCell = node("td");
+      actionCell.dataset.label = "Action";
       actionCell.append(action);
       row.append(
         title,
         run,
         status,
-        node("td", "", confidence),
-        node("td", "", formatDate(finding.updated_at)),
+        confidenceCell,
+        updatedCell,
         actionCell,
       );
       return row;
@@ -621,6 +631,7 @@
   async function loadFindings(offset = state.findingsOffset) {
     if (!state.token) return;
     state.findingsOffset = Math.max(0, offset);
+    const requestId = ++state.findingsRequestId;
     const params = new URLSearchParams({
       limit: String(state.findingsLimit),
       offset: String(state.findingsOffset),
@@ -632,8 +643,10 @@
     byId("findings-error").hidden = true;
     try {
       const data = await request(`/control/dashboard/findings?${params}`);
+      if (requestId !== state.findingsRequestId) return;
       renderFindings(data);
     } catch (error) {
+      if (requestId !== state.findingsRequestId) return;
       if (error.status === 401) {
         showLocked("Admin token rejected. Check GATEWAY_ADMIN_TOKEN and try again.");
         return;

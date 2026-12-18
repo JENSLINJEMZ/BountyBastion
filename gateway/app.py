@@ -218,6 +218,65 @@ def dashboard_findings(
     return db.dashboard_findings(status, q.strip() or None, limit, offset)
 
 
+@app.get("/control/dashboard/assets", dependencies=[Depends(admin)])
+def dashboard_assets(
+    q: str = Query(default="", max_length=120),
+    asset_type: str | None = Query(default=None, max_length=30),
+    run_id: str | None = Query(default=None, max_length=36),
+    limit: int = Query(default=25, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+):
+    if run_id is not None and not re.fullmatch(r"[0-9a-f-]{36}", run_id):
+        raise HTTPException(400, "invalid run ID")
+    return db.dashboard_assets(
+        q.strip() or None,
+        asset_type.strip() if asset_type and asset_type.strip() else None,
+        run_id,
+        limit,
+        offset,
+    )
+
+
+def dashboard_coverage(workstreams: dict, jobs: list[dict]) -> dict:
+    items = []
+    for role in ("recon", "webapp", "browser"):
+        workstream = workstreams.get(role, {}) if isinstance(workstreams, dict) else {}
+        raw_targets = workstream.get("assets", []) if isinstance(workstream, dict) else []
+        if not isinstance(raw_targets, list):
+            raw_targets = []
+        targets = [target for target in raw_targets if isinstance(target, str) and target.strip()]
+        role_jobs = [job for job in jobs if job.get("role") == role and job.get("task") == "execute"]
+        statuses = {job.get("status") for job in role_jobs}
+        if "completed" in statuses:
+            status = "completed"
+        elif "running" in statuses:
+            status = "running"
+        elif "failed" in statuses:
+            status = "failed"
+        else:
+            status = "pending" if targets else "not_planned"
+        items.append({
+            "role": role,
+            "status": status,
+            "targets_count": len(targets),
+            "targets": targets[:100],
+            "targets_truncated": len(targets) > 100,
+        })
+
+    planned = [item for item in items if item["targets_count"]]
+    completed = sum(item["status"] == "completed" for item in planned)
+    return {
+        "planned_workstreams": len(planned),
+        "completed_workstreams": completed,
+        "progress_percent": round(completed * 100 / len(planned)) if planned else 0,
+        "items": items,
+        "note": (
+            "Progress measures completed planned workstreams only; it does not mean "
+            "every authorized URL or feature was tested."
+        ),
+    }
+
+
 @app.get("/control/dashboard/runs/{run_id}", dependencies=[Depends(admin)])
 def dashboard_run(run_id: str):
     if not re.fullmatch(r"[0-9a-f-]{36}", run_id):
@@ -225,6 +284,10 @@ def dashboard_run(run_id: str):
     result = db.dashboard_run(run_id)
     if not result:
         raise HTTPException(404, "run not found")
+    result["coverage"] = dashboard_coverage(
+        result["run"].get("workstreams", {}),
+        result.get("jobs", []),
+    )
     return result
 
 

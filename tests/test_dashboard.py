@@ -12,7 +12,7 @@ os.environ.setdefault("DATABASE_URL", "postgresql://test:test@localhost/test")
 os.environ.setdefault("GATEWAY_ADMIN_TOKEN", "test")
 os.environ.setdefault("AGENT_DISPATCH_TOKEN", "test")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "gateway"))
-from app import admin, app, dashboard, dashboard_findings, dashboard_overview, dashboard_run
+from app import admin, app, dashboard, dashboard_coverage, dashboard_findings, dashboard_overview, dashboard_run
 
 
 class DashboardTests(unittest.TestCase):
@@ -33,7 +33,9 @@ class DashboardTests(unittest.TestCase):
             "runs-section", "runs-body", "archive-filter", "category-filter", "agents-section",
             "jobs-body", "templates-section", "template-form", "template-list",
             "findings-section", "finding-search", "finding-status-filter", "findings-body",
-            "findings-prev", "findings-next", "run-detail", "control-notice",
+            "findings-prev", "findings-next", "assets-section", "asset-search",
+            "asset-type-filter", "assets-body", "assets-prev", "assets-next",
+            "run-detail", "control-notice",
         ):
             self.assertIn(f'id="{element_id}"', response.text)
 
@@ -100,6 +102,48 @@ class DashboardTests(unittest.TestCase):
         with patch("app.db.dashboard_findings", return_value=data):
             self.assertEqual(dashboard_findings(None, "", 25, 0), data)
 
+    def test_assets_api_requires_admin_token(self):
+        response = TestClient(app).get("/control/dashboard/assets")
+        self.assertEqual(response.status_code, 401)
+
+    def test_assets_api_validates_run_id(self):
+        response = TestClient(app).get(
+            "/control/dashboard/assets?run_id=not-a-run-id",
+            headers={"Authorization": "Bearer test"},
+        )
+        self.assertEqual(response.status_code, 400)
+
+    def test_assets_api_returns_filtered_page(self):
+        data = {"assets": [{"id": "asset-1"}], "total": 1, "unique_count": 1, "limit": 10, "offset": 0}
+        run_id = "123e4567-e89b-42d3-a456-426614174000"
+        with patch("app.db.dashboard_assets", return_value=data) as get_assets:
+            response = TestClient(app).get(
+                f"/control/dashboard/assets?q=example&asset_type=url&run_id={run_id}&limit=10",
+                headers={"Authorization": "Bearer test"},
+            )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), data)
+        get_assets.assert_called_once_with("example", "url", run_id, 10, 0)
+
+    def test_coverage_counts_completed_planned_workstreams_only(self):
+        workstreams = {
+            "recon": {"assets": ["https://example.test"]},
+            "webapp": {"assets": ["https://example.test/app"]},
+            "browser": {"assets": []},
+        }
+        jobs = [
+            {"role": "recon", "task": "execute", "status": "completed"},
+            {"role": "webapp", "task": "execute", "status": "running"},
+        ]
+        coverage = dashboard_coverage(workstreams, jobs)
+        self.assertEqual(coverage["planned_workstreams"], 2)
+        self.assertEqual(coverage["completed_workstreams"], 1)
+        self.assertEqual(coverage["progress_percent"], 50)
+        self.assertEqual([item["status"] for item in coverage["items"]], [
+            "completed", "running", "not_planned",
+        ])
+        self.assertIn("does not mean", coverage["note"])
+
     def test_run_detail_rejects_malformed_and_unknown_ids(self):
         with self.assertRaises(HTTPException) as malformed:
             dashboard_run("not-a-run-id")
@@ -115,7 +159,10 @@ class DashboardTests(unittest.TestCase):
         run_id = "123e4567-e89b-42d3-a456-426614174000"
         data = {"run": {"id": run_id}, "jobs": [], "findings": [], "audit_events": [], "evidence": []}
         with patch("app.db.dashboard_run", return_value=data) as get_dashboard_run:
-            self.assertEqual(dashboard_run(run_id), data)
+            result = dashboard_run(run_id)
+        self.assertEqual(result["run"], data["run"])
+        self.assertEqual(result["coverage"]["planned_workstreams"], 0)
+        self.assertEqual(result["coverage"]["progress_percent"], 0)
         get_dashboard_run.assert_called_once_with(run_id)
 
 

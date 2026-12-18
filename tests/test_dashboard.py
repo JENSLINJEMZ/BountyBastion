@@ -24,9 +24,17 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(response.headers["x-frame-options"], "DENY")
 
     def test_dashboard_route_serves_the_static_ui(self):
-        response = TestClient(app).get("/dashboard")
+        client = TestClient(app)
+        response = client.get("/dashboard")
         self.assertEqual(response.status_code, 200)
         self.assertIn("BountyBastion Operations", response.text)
+        for element_id in ("login-panel", "dashboard", "summary-cards", "runs-body", "jobs-body"):
+            self.assertIn(f'id="{element_id}"', response.text)
+
+        for asset in ("dashboard.css", "dashboard.js"):
+            with self.subTest(asset=asset):
+                asset_response = client.get(f"/dashboard-assets/{asset}")
+                self.assertEqual(asset_response.status_code, 200)
 
     def test_dashboard_api_rejects_missing_token(self):
         response = TestClient(app).get("/control/dashboard")
